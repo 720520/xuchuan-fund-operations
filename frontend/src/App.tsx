@@ -37,6 +37,13 @@ import {
 } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { Empty, ErrorNote, PageTitle, Status } from "./components/workspace-primitives";
+import {
+  MaterialFilters,
+  MaterialTable,
+  materialCategoryLabel,
+  materialCategoryOf,
+  materialProductIds,
+} from "./components/material-documents";
 import { Input } from "./components/ui/input";
 import {
   Dialog,
@@ -115,39 +122,6 @@ const navigation = [
   { id: "settings", label: "组织与权限", icon: Settings2 },
 ];
 
-const materialCategories = [
-  ["nav_valuation", "净值与估值"],
-  ["contract", "合同与协议"],
-  ["investor_qualification", "投资者准入与适当性"],
-  ["subscription_redemption", "认申购与赎回材料"],
-  ["filing", "产品备案与变更"],
-  ["custody_account", "托管及账户材料"],
-  ["periodic_report", "定期报告"],
-  ["risk_compliance", "风险与合规通知"],
-  ["operation_evidence", "运营处理凭证"],
-  ["other", "其他资料"],
-] as const;
-
-function materialCategoryOf(document: Doc) {
-  if (document.material_status !== "organized") return "pending";
-  const explicit = document.category || document.metadata_json.material_category;
-  if (explicit) return explicit;
-  if (document.source === "lifecycle_material") return "operation_evidence";
-  if (
-    document.job?.status === "completed" &&
-    (document.job.result.record_count || document.job.result.record_ids?.length)
-  ) return "nav_valuation";
-  return "pending";
-}
-
-function materialCategoryLabel(category: string) {
-  if (category === "pending") return "待整理";
-  return materialCategories.find(([value]) => value === category)?.[1] || "其他资料";
-}
-
-function materialProductIds(document: Doc) {
-  return document.product_ids || document.products?.map((product) => product.id) || (document.product_id ? [document.product_id] : []);
-}
 const investorTypeLabels: Record<string, string> = {
   individual: "个人投资者",
   institution: "机构投资者",
@@ -1205,199 +1179,55 @@ function Workspace({
   }
 
   function renderMaterialFilters(includeSubjects: boolean) {
+    const changeFilter = (setter: (value: string) => void) => (value: string) => {
+      setter(value);
+      setMaterialPage(0);
+    };
     return (
-      <div className="material-workbench-filters">
-        {includeSubjects && (
-          <>
-            <select aria-label="按产品筛选资料" value={materialProduct} onChange={(event) => {
-              setMaterialProduct(event.target.value);
-              setMaterialPage(0);
-            }}>
-              <option value="">全部产品</option>
-              {products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
-            </select>
-            {perm?.investor_read && (
-              <select aria-label="按投资者筛选资料" value={materialInvestor} onChange={(event) => {
-                setMaterialInvestor(event.target.value);
-                setMaterialPage(0);
-              }}>
-                <option value="">全部投资者</option>
-                {investors.map((investor) => <option key={investor.id} value={investor.id}>{investor.display_name}</option>)}
-              </select>
-            )}
-          </>
-        )}
-        <select aria-label="按资料类别筛选" value={materialCategory} onChange={(event) => {
-          setMaterialCategory(event.target.value);
-          setMaterialPage(0);
-        }}>
-          <option value="">全部类别</option>
-          <option value="pending">待整理</option>
-          {materialCategories.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select>
-        <select aria-label="按资料来源筛选" value={materialSource} onChange={(event) => {
-          setMaterialSource(event.target.value);
-          setMaterialPage(0);
-        }}>
-          <option value="">全部来源</option>
-          <option value="email">邮件附件</option>
-          <option value="upload">手动上传</option>
-          <option value="directory_import">待整理目录导入</option>
-          <option value="lifecycle_material">生命周期材料</option>
-        </select>
-        {perm?.investor_read && (
-          <select aria-label="按敏感级别筛选资料" value={materialSensitivity} onChange={(event) => {
-            setMaterialSensitivity(event.target.value);
-            setMaterialPage(0);
-          }}>
-            <option value="">全部敏感级别</option>
-            <option value="standard">普通业务资料</option>
-            <option value="investor_sensitive">投资者敏感资料</option>
-          </select>
-        )}
-        <div className="search-inline">
-          <Search size={15} />
-          <Input
-            aria-label="搜索资料"
-            placeholder="搜索标题或文件名"
-            value={search}
-            onChange={(event) => {
-              setSearch(event.target.value);
-              setMaterialPage(0);
-            }}
-          />
-        </div>
-      </div>
+      <MaterialFilters
+        includeSubjects={includeSubjects}
+        products={products}
+        investors={investors}
+        canReadInvestors={Boolean(perm?.investor_read)}
+        productId={materialProduct}
+        investorId={materialInvestor}
+        category={materialCategory}
+        source={materialSource}
+        sensitivity={materialSensitivity}
+        search={search}
+        onProduct={changeFilter(setMaterialProduct)}
+        onInvestor={changeFilter(setMaterialInvestor)}
+        onCategory={changeFilter(setMaterialCategory)}
+        onSource={changeFilter(setMaterialSource)}
+        onSensitivity={changeFilter(setMaterialSensitivity)}
+        onSearch={changeFilter(setSearch)}
+      />
     );
   }
 
   function renderMaterialTable(relationMode: boolean, documentsOverride?: Doc[]) {
     const displayedMaterials = documentsOverride ?? filteredMaterials;
-    const displayedTotal = documentsOverride?.length ?? filteredMaterialTotal;
     return (
-      <>
-        <ErrorNote error={materialPageState.error} />
-        {displayedMaterials.length ? (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                {['类别', '资料', '关联', '业务日期', '来源', '状态', '操作'].map((label) => (
-                  <TableHead key={label}>{label}</TableHead>
-                ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {displayedMaterials.map((document) => {
-                const relatedNames = relationMode && materialPerspective === "product"
-                  ? document.investors?.map((investor) => investor.display_name).join("、")
-                  : document.products?.map((product) => product.name).join("、") ||
-                    materialProductIds(document).map((id) => productNames.get(id)).filter(Boolean).join("、");
-                return (
-                  <TableRow key={document.id}>
-                    <TableCell>
-                      <span className={`material-category ${materialCategoryOf(document) === "pending" ? "pending" : ""}`}>
-                        {materialCategoryLabel(materialCategoryOf(document))}
-                      </span>
-                      {document.sensitivity === "investor_sensitive" && <small className="sensitive-mark">敏感资料</small>}
-                    </TableCell>
-                    <TableCell>
-                      <div className="file-identity compact-file-identity">
-                        <FileText size={17} />
-                        <div>
-                          {perm?.download ? (
-                            <button
-                              className="material-file-open"
-                              onClick={() => setModal({ kind: "document-preview", document })}
-                            >
-                              {document.title || document.metadata_json.subject || document.filename}
-                            </button>
-                          ) : (
-                            <strong>{document.title || document.metadata_json.subject || document.filename}</strong>
-                          )}
-                          <small className="block-sub">{document.filename} · {(document.size / 1024).toFixed(1)} KB</small>
-                        </div>
-                      </div>
-                      {(!document.category || document.category === "nav_valuation") && document.job?.result.errors?.slice(0, 1).map((error, index) => (
-                        <small key={index} className="parse-error">{error.reason}</small>
-                      ))}
-                    </TableCell>
-                    <TableCell>
-                      {relatedNames || (relationMode && materialPerspective === "product" ? "待关联投资者" : "待关联产品")}
-                      {!relationMode && document.investors?.length ? (
-                        <small className="block-sub">投资者：{document.investors.map((investor) => investor.display_name).join("、")}</small>
-                      ) : null}
-                    </TableCell>
-                    <TableCell>
-                      {document.business_date || (document.period_start ? `${document.period_start} 至 ${document.period_end || "待补充"}` : "待补充")}
-                    </TableCell>
-                    <TableCell>
-                      {sourceLabel(document.source)}
-                      {document.parent_id && <small className="block-sub">邮件附件</small>}
-                      {document.organization_source === "system_parse" && (
-                        <small className="block-sub">解析成功后自动整理</small>
-                      )}
-                      <small className="block-sub">{timestamp(document.received_at)}</small>
-                    </TableCell>
-                    <TableCell>
-                      <Status
-                        state={document.material_status === "organized" ? "completed" : document.job?.status || "open"}
-                        text={
-                          document.material_status === "organized"
-                            ? document.organization_source === "system_parse"
-                              ? "系统已整理"
-                              : "已整理"
-                            : document.job
-                              ? undefined
-                              : "待整理"
-                        }
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <div className="row-actions material-row-actions">
-                        {perm?.download && (
-                          <Button variant="ghost" onClick={() => setModal({ kind: "document-preview", document })}>
-                            查看
-                          </Button>
-                        )}
-                        {perm?.write && (
-                          <Button variant="outline" onClick={() => setModal({ kind: "material", document })}>
-                            {document.material_status === "organized" ? "调整" : "整理"}
-                          </Button>
-                        )}
-                        {perm?.download && (
-                          <a className="icon-link" aria-label={`下载 ${document.filename}`} href={`/api/documents/${document.id}/download`}>
-                            <Download size={15} />
-                          </a>
-                        )}
-                        {perm?.write && document.job && (!document.category || document.category === "nav_valuation") &&
-                          !["queued", "processing"].includes(document.job.status) && (
-                            <Button variant="ghost" onClick={() => void action(() => post(`/documents/${document.id}/reparse`))}>重新解析</Button>
-                          )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        ) : (
-          <Empty
-            title={materialPageState.loading ? "正在读取资料…" : materialCounts.all ? "当前范围内没有资料" : "还没有归档资料"}
-            text={materialCounts.all ? "调整关系或筛选条件后再查看。" : "上传业务资料，或由只读邮箱接收附件后开始整理。"}
-          >
-            {perm?.write && <Button variant="outline" onClick={() => setModal({ kind: "upload" })}><Upload />上传第一份材料</Button>}
-          </Empty>
-        )}
-        <div className="table-footer material-pagination">
-          <span>{documentsOverride ? `共 ${displayedTotal} 条` : filteredMaterialTotal ? `第 ${materialPage * materialPageSize + 1}–${Math.min((materialPage + 1) * materialPageSize, filteredMaterialTotal)} 条，共 ${filteredMaterialTotal} 条` : "当前没有符合条件的资料"}</span>
-          {!documentsOverride && (
-          <div className="row-actions">
-            <Button variant="outline" disabled={materialPage === 0 || materialPageState.loading} onClick={() => setMaterialPage((page) => Math.max(0, page - 1))}>上一页</Button>
-            <Button variant="outline" disabled={(materialPage + 1) * materialPageSize >= filteredMaterialTotal || materialPageState.loading} onClick={() => setMaterialPage((page) => page + 1)}>下一页</Button>
-          </div>
-          )}
-        </div>
-      </>
+      <MaterialTable
+        documents={displayedMaterials}
+        total={documentsOverride?.length ?? filteredMaterialTotal}
+        allCount={materialCounts.all}
+        loading={materialPageState.loading}
+        error={materialPageState.error}
+        relationMode={relationMode}
+        perspective={materialPerspective}
+        productNames={productNames}
+        canDownload={Boolean(perm?.download)}
+        canWrite={Boolean(perm?.write)}
+        paginated={!documentsOverride}
+        page={materialPage}
+        pageSize={materialPageSize}
+        onPreview={(document) => setModal({ kind: "document-preview", document })}
+        onOrganize={(document) => setModal({ kind: "material", document })}
+        onReparse={(document) => void action(() => post(`/documents/${document.id}/reparse`))}
+        onUpload={() => setModal({ kind: "upload" })}
+        onPage={setMaterialPage}
+      />
     );
   }
   const shares = products.flatMap((product) => product.shares.map((s) => ({ ...s, product })));
