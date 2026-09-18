@@ -151,6 +151,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 .venv/bin/python -m app.cli add-manager --group-id '已有集团ID' --name '关联管理人名称'
 .venv/bin/python -m app.cli link-member --email 'existing@example.com' --manager-id '目标牌照ID' --roles admin,operator --download
 .venv/bin/python -m app.cli reset-password --email 'existing@example.com'
+.venv/bin/python -m app.cli reconcile-data
 ```
 
 已有账号关联新牌照不会覆盖密码或其他牌照权限。日常成员角色、下载权及产品范围由本牌照管理员在界面调整。密码重置仅由部署管理员在本地工具执行；暂无自助找回密码。

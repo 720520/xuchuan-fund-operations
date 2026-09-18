@@ -15,9 +15,7 @@ from .mail_sync import sync_mailbox
 from .models import Document, DocumentMaterial, Mailbox, MailItem, ParseJob
 from .services import (
     import_investor_position_documents,
-    organize_completed_nav_documents,
     process_document,
-    reconcile_pending_investor_share_events,
     task,
 )
 
@@ -139,11 +137,6 @@ def run_once(factory, settings, mail=False):
         if not parse_one(factory, settings):
             break
         parsed += 1
-    # Existing completed NAV files are upgraded to organized material metadata
-    # in bounded, idempotent batches after deployment.
-    with factory.begin() as db:
-        organize_completed_nav_documents(db)
-        reconcile_pending_investor_share_events(db)
     from .receipts import run_receipt_checks
     run_receipt_checks(factory)
     if mail:

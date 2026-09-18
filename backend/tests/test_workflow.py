@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from app.mail_sync import ingest_message
+from app.maintenance.reconcile import reconcile_legacy_data
 from app.models import (
     Document,
     DocumentMaterial,
@@ -212,7 +213,7 @@ def test_upload_parse_durable_idempotent_and_download_scope(env):
         c.execute(text("DELETE FROM documents"))
 
 
-def test_completed_nav_materials_are_backfilled_after_deployment(env):
+def test_completed_nav_materials_are_backfilled_by_explicit_maintenance(env):
     app, client, ids = env
     login(client)
     p = product(client, ids["a"], "BACKFILL")
@@ -231,7 +232,9 @@ def test_completed_nav_materials_are_backfilled_after_deployment(env):
         job.status = "completed"
         job.result = {"record_ids": [record["id"]], "errors": []}
 
-    run_once(app.state.factory, app.state.settings)
+    with app.state.factory.begin() as db:
+        result = reconcile_legacy_data(db)
+    assert result["organized_nav_documents"] == 1
     listed = client.get(
         f"/api/managers/{ids['a']}/documents",
         params={"paginated": "true", "status": "pending"},
