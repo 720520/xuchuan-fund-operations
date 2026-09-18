@@ -44,6 +44,8 @@ from .mailbox_security import (
     test_connection,
 )
 from .nav_export import build_nav_export
+from .overview import get_nav_progress
+from .products import product_rows
 from .investor_shares import (
     calculate_current_position,
     create_share_review_task,
@@ -958,38 +960,12 @@ def create_app(settings=None):
         actor=Depends(user),
         session=Depends(db, scope="function"),
     ):
-        result = []
         query = product_query(session, actor, manager_id)
         if not include_hidden:
             query = query.where(
                 Product.lifecycle_status.notin_(["liquidated", "archived"])
             )
-        for p in session.scalars(
-            query.order_by(Product.created_at.desc())
-        ):
-            shares = []
-            for s in session.scalars(
-                select(ShareClass).where(ShareClass.product_id == p.id)
-            ):
-                latest = session.scalar(
-                    select(EffectiveNav)
-                    .where(EffectiveNav.share_id == s.id)
-                    .order_by(EffectiveNav.valuation_date.desc())
-                    .limit(1)
-                )
-                shares.append(
-                    {
-                        **row(s),
-                        "latest": {
-                            **row(session.get(NavRecord, latest.record_id)),
-                            "reversal": latest.reversal,
-                        }
-                        if latest
-                        else None,
-                    }
-                )
-            result.append({**row(p), "shares": shares})
-        return result
+        return product_rows(session, query.order_by(Product.created_at.desc()))
 
     def build_product(session, manager_id, data):
         p = Product(manager_id=manager_id, **data.model_dump(exclude={"shares"}))
@@ -1088,20 +1064,11 @@ def create_app(settings=None):
         manager_id: str, actor=Depends(user), session=Depends(db, scope="function")
     ):
         require(session, actor, manager_id, "admin")
-        return [
-            {
-                **row(p),
-                "shares": [
-                    {**row(s), "latest": None}
-                    for s in session.scalars(
-                        select(ShareClass).where(ShareClass.product_id == p.id)
-                    )
-                ],
-            }
-            for p in session.scalars(
-                select(Product).where(Product.manager_id == manager_id)
-            )
-        ]
+        return product_rows(
+            session,
+            select(Product).where(Product.manager_id == manager_id),
+            include_latest=False,
+        )
 
     @app.get("/api/managers/{manager_id}/rules")
     def rules(
@@ -1218,70 +1185,9 @@ def create_app(settings=None):
                 .with_only_columns(Product.id)
             )
         )
-        today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-        local_start = (
-            datetime(
-                today.year, today.month, today.day, tzinfo=ZoneInfo("Asia/Shanghai")
-            )
-            .astimezone(timezone.utc)
-            .isoformat()
+        return get_nav_progress(
+            session, manager_id, valuation_date, pids, rights(session, actor, manager_id)
         )
-        expected_products = [product.id for product in session.scalars(
-            select(Product).where(Product.id.in_(pids))
-        ) if expected_on(product, valuation_date)]
-        expected_shares = list(session.scalars(select(ShareClass.id).where(
-            ShareClass.product_id.in_(expected_products)
-        )))
-        confirmed = session.scalar(
-            select(func.count())
-            .select_from(EffectiveNav)
-            .where(
-                EffectiveNav.share_id.in_(expected_shares),
-                EffectiveNav.valuation_date == valuation_date.isoformat(),
-            )
-        )
-        received_shares = set(session.scalars(select(NavRecord.share_id).where(
-            NavRecord.share_id.in_(expected_shares), NavRecord.valuation_date == valuation_date.isoformat(),
-        )))
-        received_shares.update(session.scalars(select(ReceiptExpectation.share_id).where(
-            ReceiptExpectation.share_id.in_(expected_shares),
-            ReceiptExpectation.valuation_date == valuation_date.isoformat(),
-            ReceiptExpectation.received_at.is_not(None),
-        )))
-        received = len(received_shares)
-        archived = (
-            session.scalar(
-                select(func.count())
-                .select_from(Document)
-                .where(Document.manager_id == manager_id)
-            )
-            if rights(session, actor, manager_id)["archive"]
-            else None
-        )
-        processed_today = (
-            session.scalar(
-                select(func.count())
-                .select_from(AuditEvent)
-                .where(
-                    AuditEvent.manager_id == manager_id,
-                    AuditEvent.created_at >= local_start,
-                    AuditEvent.action.in_(
-                        ["nav.received", "nav.selected", "nav.reversal"]
-                    ),
-                )
-            )
-            if rights(session, actor, manager_id)["all_products"]
-            else None
-        )
-        return {
-            "valuation_date": valuation_date.isoformat(),
-            "expected": len(expected_shares),
-            "received": received,
-            "confirmed": confirmed,
-            "archived": archived,
-            "processed_today": processed_today,
-            "calendar": VERSION,
-        }
 
     @app.put("/api/products/{product_id}/schedule")
     def schedule(
