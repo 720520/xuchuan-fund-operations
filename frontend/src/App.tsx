@@ -4,6 +4,7 @@ import { OperationCalendar } from "./operation-calendar";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ProductsPage } from "./pages/ProductsPage";
 import { NavPage } from "./pages/NavPage";
+import { ExceptionsPage } from "./pages/ExceptionsPage";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
@@ -2326,110 +2327,21 @@ function Workspace({
                 </>
               )}
               {view === "exceptions" && (
-                <>
-                  <PageTitle
-                    eyebrow="A LITTLE ATTENTION, A LOT OF CLARITY"
-                    title="异常中心"
-                    text="当前牌照全员共享处理，无需领取；每个结论都有账号、有依据。"
-                  >
-                    {perm?.write && (
-                      <Button variant="outline" onClick={() => setModal({ kind: "check" })}>
-                        检查应收材料
-                      </Button>
-                    )}
-                  </PageTitle>
-                  <ErrorNote error={tasksState.error} />
-                  <ErrorNote error={receiptState.error || receiptState.data?.error || receiptState.data?.calendar_error || undefined} />
-                  <p className="inline-note">自动应收：{receiptState.data?.enabled ? "已启用" : "未启用，请在组织与权限配置"}。15:00 截止；下一交易日 {receiptState.data?.followup_time || "09:00"} 仍缺件时提示核查。最近检查：{receiptState.data?.last_checked_at ? timestamp(receiptState.data.last_checked_at) : "尚未执行"}。</p>
-                  <div className="toolbar">
-                    <div className="view-tabs">
-                      <button
-                        className={search !== "resolved" ? "current" : ""}
-                        onClick={() => setSearch("")}
-                      >
-                        待处理 {pending.length}
-                      </button>
-                      <button
-                        className={search === "resolved" ? "current" : ""}
-                        onClick={() => setSearch("resolved")}
-                      >
-                        已解决 {tasks.filter((t) => t.status === "resolved").length}
-                      </button>
-                    </div>
-                    <span className="muted">{manager.name} · 共享队列</span>
-                  </div>
-                  <section className="panel">
-                    {tasks.filter((t) =>
-                      search === "resolved" ? t.status === "resolved" : t.status !== "resolved",
-                    ).length ? (
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            {["事项", "产品 / 估值日", "状态", "创建时间", "操作"].map(
-                              (s) => (
-                                <TableHead key={s}>{s}</TableHead>
-                              ),
-                            )}
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {tasks
-                            .filter((t) =>
-                              search === "resolved"
-                                ? t.status === "resolved"
-                                : t.status !== "resolved",
-                            )
-                            .map((t) => (
-                              <TableRow key={t.id}>
-                                <TableCell>
-                                  <strong>{t.kind === "missing" ? (t.payload.stage === "followup" ? "持续缺件 · 请核查托管补发" : "净值材料迟到") : taskLabel(t.kind)}</strong>
-                                  <small className="block-sub">
-                                    {t.payload.errors?.[0]?.reason ||
-                                      t.payload.errors?.[0]?.message ||
-                                      t.payload.error ||
-                                      "查看依据后处理"}
-                                  </small>
-                                </TableCell>
-                                <TableCell>
-                                  {t.product_name}
-                                  <small className="block-sub">
-                                    {t.valuation_date || "待识别"}
-                                  </small>
-                                </TableCell>
-                                <TableCell>
-                                  <Status state={t.status} />
-                                </TableCell>
-                                <TableCell>{timestamp(t.created_at)}</TableCell>
-                                <TableCell>
-                                  <div className="row-actions">
-                                    {t.mail_item_id && perm?.archive &&
-                                      (t.mail_item_category !== "investor_redemption" || perm.investor_read) && (
-                                        <Button variant="ghost" onClick={() => openOriginalMail(t.mail_item_id!)}>
-                                          <Mail size={13} />
-                                          原始邮件
-                                        </Button>
-                                      )}
-                                    <Button
-                                      variant="ghost"
-                                      onClick={() => setModal({ kind: "task", task: t })}
-                                    >
-                                      查看与处理
-                                      <ChevronRight size={13} />
-                                    </Button>
-                                  </div>
-                                </TableCell>
-                              </TableRow>
-                            ))}
-                        </TableBody>
-                      </Table>
-                    ) : (
-                      <Empty
-                        title="这里暂时没有待办"
-                        text="缺失、冲突和解析异常会自动汇集，已解决事项仍可追溯。"
-                      />
-                    )}
-                  </section>
-                </>
+                <ExceptionsPage
+                  canWrite={Boolean(perm?.write)}
+                  canArchive={Boolean(perm?.archive)}
+                  canReadInvestors={Boolean(perm?.investor_read)}
+                  managerName={manager.name}
+                  tasks={tasks}
+                  tasksError={tasksState.error}
+                  receipt={receiptState.data}
+                  receiptError={receiptState.error}
+                  showResolved={search === "resolved"}
+                  onShowResolved={(showResolved) => setSearch(showResolved ? "resolved" : "")}
+                  onCheckReceipts={() => setModal({ kind: "check" })}
+                  onOpenMail={openOriginalMail}
+                  onOpenTask={(task) => setModal({ kind: "task", task })}
+                />
               )}
               {view === "audit" && (
                 <>
