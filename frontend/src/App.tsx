@@ -3,6 +3,7 @@ import { ReceiptSettings, type ReceiptPolicy } from "./receipt-settings";
 import { OperationCalendar } from "./operation-calendar";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ProductsPage } from "./pages/ProductsPage";
+import { NavPage } from "./pages/NavPage";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
@@ -31,15 +32,6 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { Button } from "./components/ui/button";
 import { Empty, ErrorNote, PageTitle, Status } from "./components/workspace-primitives";
 import { Input } from "./components/ui/input";
@@ -1730,289 +1722,27 @@ function Workspace({
                 />
               )}
               {view === "nav" && (
-                <>
-                  <PageTitle
-                    eyebrow="EVERY NUMBER, TRACEABLE"
-                    title="净值与估值"
-                    text="以有效版本呈现历史，所有原始版本保持不变。"
-                  >
-                    {perm?.download && (
-                      <Button
-                        variant="outline"
-                        onClick={() => setModal({ kind: "nav-export", productId: p?.id })}
-                        disabled={!products.length}
-                      >
-                        <Download />
-                        导出 Excel
-                      </Button>
-                    )}
-                    {perm?.write && (
-                      <Button onClick={() => setModal({ kind: "nav" })} disabled={!products.length}>
-                        <Plus />
-                        人工补录
-                      </Button>
-                    )}
-                  </PageTitle>
-                  {p && share ? (
-                    <>
-                      <div className="toolbar">
-                        <div className="row-actions">
-                          <select
-                            aria-label="选择产品"
-                            value={p.id}
-                            onChange={(e) => {
-                              setSelectedProduct(e.target.value);
-                              setSelectedShare("");
-                            }}
-                          >
-                            {products.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            aria-label="选择份额"
-                            value={share.id}
-                            onChange={(e) => setSelectedShare(e.target.value)}
-                          >
-                            {p.shares.map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <span className="muted">
-                          {p.code} · {p.currency}
-                        </span>
-                      </div>
-                      <div className="detail-metrics">
-                        <div>
-                          <span>最新单位净值</span>
-                          <strong>{number(share.latest?.unit_nav)}</strong>
-                          <small>估值日 {share.latest?.valuation_date || "—"}</small>
-                        </div>
-                        <div>
-                          <span>资产净值（元）</span>
-                          <strong>{number(share.latest?.net_assets, 2)}</strong>
-                          <small>
-                            {sourceLabel(share.latest?.source || "尚无数据")}；未跨份额汇总
-                          </small>
-                        </div>
-                        <div>
-                          <span>仓位</span>
-                          <strong>
-                            {share.latest?.reported_metrics.position_ratio != null
-                              ? number(
-                                  Number(share.latest.reported_metrics.position_ratio) * 100,
-                                  2,
-                                ) + "%"
-                              : "—"}
-                          </strong>
-                          <small>仅显示附件明确披露字段</small>
-                        </div>
-                        <div>
-                          <span>现金（元）</span>
-                          <strong>{number(share.latest?.reported_metrics.cash, 2)}</strong>
-                          <small>未披露字段不推测</small>
-                        </div>
-                      </div>
-                      <ErrorNote error={historyState.error} />
-                      <section className="panel">
-                        <div className="panel-head">
-                          <div>
-                            <h2>单位净值走势</h2>
-                            <p>反账后按有效版本重新展示历史曲线</p>
-                          </div>
-                          <select
-                            aria-label="曲线时间范围"
-                            value={period}
-                            onChange={(e) => setPeriod(e.target.value)}
-                          >
-                            <option value="all">全部时间</option>
-                            <option value="90">近三个月</option>
-                            <option value="30">近一个月</option>
-                          </select>
-                        </div>
-                        {series.length ? (
-                          <div className="live-chart">
-                            <ResponsiveContainer width="100%" height="100%">
-                              <AreaChart
-                                data={series}
-                                margin={{ left: 10, right: 25, top: 12, bottom: 6 }}
-                              >
-                                <defs>
-                                  <linearGradient id="navFill" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="0%" stopColor="#a9654c" stopOpacity={0.15} />
-                                    <stop offset="100%" stopColor="#a9654c" stopOpacity={0} />
-                                  </linearGradient>
-                                </defs>
-                                <CartesianGrid
-                                  strokeDasharray="3 5"
-                                  vertical={false}
-                                  stroke="#e6e4dc"
-                                />
-                                <XAxis
-                                  dataKey="date"
-                                  tick={{ fontSize: 11 }}
-                                  axisLine={false}
-                                  tickLine={false}
-                                />
-                                <YAxis
-                                  domain={[
-                                    (min: number) =>
-                                      Math.max(0, min - Math.max(Math.abs(min) * 0.015, 0.001)),
-                                    (max: number) => max + Math.max(Math.abs(max) * 0.015, 0.001),
-                                  ]}
-                                  tickFormatter={(v: number) => v.toFixed(3)}
-                                  tick={{ fontSize: 11 }}
-                                  axisLine={false}
-                                  tickLine={false}
-                                />
-                                <Tooltip />
-                                <Area
-                                  name="单位净值"
-                                  type="linear"
-                                  dataKey="nav"
-                                  stroke="#a9654c"
-                                  fill="url(#navFill)"
-                                  strokeWidth={2}
-                                  dot={series.length < 3}
-                                  isAnimationActive={false}
-                                />
-                              </AreaChart>
-                            </ResponsiveContainer>
-                          </div>
-                        ) : (
-                          <Empty
-                            title={historyState.loading ? "正在读取净值…" : "还没有有效净值"}
-                            text="上传附件或补录数字后，通过规则的净值将在这里展示。"
-                          />
-                        )}
-                      </section>
-                      {series.length > 0 && (
-                        <section className="panel panel-spaced">
-                          <div className="panel-head">
-                            <div>
-                              <h2>净值变化与回撤</h2>
-                              <p>{history?.metric_basis}。变化基准为首条有效净值。</p>
-                            </div>
-                          </div>
-                          <div className="live-chart small-chart">
-                            <ResponsiveContainer width="100%" height="100%">
-                              <AreaChart data={series} margin={{ left: 10, right: 25 }}>
-                                <CartesianGrid strokeDasharray="3 5" vertical={false} />
-                                <XAxis dataKey="date" tick={{ fontSize: 10 }} />
-                                <YAxis unit="%" tick={{ fontSize: 10 }} />
-                                <Tooltip />
-                                <Area
-                                  name="净值变化 (%)"
-                                  dataKey="nav_change"
-                                  stroke="#7b8c73"
-                                  fill="#7b8c73"
-                                  fillOpacity={0.05}
-                                  type="linear"
-                                  isAnimationActive={false}
-                                />
-                                <Area
-                                  name="净值回撤 (%)"
-                                  dataKey="nav_drawdown"
-                                  stroke="#b28269"
-                                  fill="#b28269"
-                                  fillOpacity={0.12}
-                                  type="linear"
-                                  isAnimationActive={false}
-                                />
-                              </AreaChart>
-                            </ResponsiveContainer>
-                          </div>
-                        </section>
-                      )}
-                      <section className="panel panel-spaced">
-                        <div className="panel-head">
-                          <div>
-                            <h2>历史与版本</h2>
-                            <p>估值日期与材料收到时间分别记录 · 展示最近 1,000 条版本</p>
-                          </div>
-                        </div>
-                        <Table>
-                          <TableHeader>
-                            <TableRow>
-                              {[
-                                "估值日期",
-                                "单位净值",
-                                "材料收到时间",
-                                "来源 / 操作人",
-                                "有效状态",
-                                "原件",
-                              ].map((s) => (
-                                <TableHead key={s}>{s}</TableHead>
-                              ))}
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {history?.versions.map((r) => (
-                              <TableRow key={r.id}>
-                                <TableCell>{r.valuation_date}</TableCell>
-                                <TableCell className="numeric">{number(r.unit_nav)}</TableCell>
-                                <TableCell>{timestamp(r.received_at)}</TableCell>
-                                <TableCell>
-                                  {sourceLabel(r.source)}
-                                  <small className="block-sub">
-                                    {r.actor_name ||
-                                      (r.source === "manual" ? r.actor_id : "系统解析")}
-                                  </small>
-                                </TableCell>
-                                <TableCell>
-                                  <Status
-                                    state={
-                                      r.reversal ? "reversal" : r.effective ? "completed" : "review"
-                                    }
-                                    text={
-                                      r.reversal
-                                        ? "反账后 · 有效"
-                                        : r.effective
-                                          ? "当前有效"
-                                          : r.validation.length
-                                            ? "校验未通过"
-                                            : "保留版本"
-                                    }
-                                  />
-                                </TableCell>
-                                <TableCell>
-                                  {r.document_id && perm?.download && perm.all_products ? (
-                                    <a
-                                      className="text-link"
-                                      href={`/api/documents/${r.document_id}/download`}
-                                    >
-                                      下载原件
-                                    </a>
-                                  ) : r.document_id ? (
-                                    "已归档"
-                                  ) : (
-                                    "人工录入"
-                                  )}
-                                </TableCell>
-                              </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                      </section>
-                      <div className="callout">
-                        <FileText size={18} />
-                        <p>
-                          完整持仓明细、分红及收益口径需用真实托管估值表完成适配；当前不会将空值当作零，也不把单位净值变化冒充投资者实际收益。
-                        </p>
-                      </div>
-                    </>
-                  ) : (
-                    <Empty
-                      title="先建立产品与份额"
-                      text="每条净值必须有明确的产品、份额与估值日期。"
-                    />
-                  )}
-                </>
+                <NavPage
+                  canDownload={Boolean(perm?.download)}
+                  canDownloadAllProducts={Boolean(perm?.download && perm.all_products)}
+                  canWrite={Boolean(perm?.write)}
+                  products={products}
+                  product={p}
+                  share={share}
+                  history={history}
+                  historyLoading={historyState.loading}
+                  historyError={historyState.error}
+                  series={series}
+                  period={period}
+                  onPeriod={setPeriod}
+                  onSelectProduct={(productId) => {
+                    setSelectedProduct(productId);
+                    setSelectedShare("");
+                  }}
+                  onSelectShare={setSelectedShare}
+                  onExport={() => setModal({ kind: "nav-export", productId: p?.id })}
+                  onManual={() => setModal({ kind: "nav" })}
+                />
               )}
               {(view === "mail" || view === "upload") && (
                 <>
