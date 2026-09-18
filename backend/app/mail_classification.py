@@ -1,12 +1,12 @@
 """Deterministic mail classification and routing with the original as evidence."""
 
-import hashlib
 import re
 from dataclasses import dataclass
 from email.message import Message
 from html import escape
 from html.parser import HTMLParser
 
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from .db import now
@@ -18,6 +18,7 @@ from .models import (
     ParseJob,
     Product,
 )
+from .storage import read_verified
 
 
 # Structured data files enter the NAV parser.  A PDF is a formal original for
@@ -737,9 +738,11 @@ def classify_pending_mail(factory, settings, limit=500):
         from email.parser import BytesParser
 
         for original in pending:
-            path = settings.storage / original.storage_key
-            raw = path.read_bytes()
-            if hashlib.sha256(raw).hexdigest() != original.sha256:
+            try:
+                raw = read_verified(
+                    settings, original, subject="邮件原件", action="分类"
+                )
+            except HTTPException:
                 continue
             message = BytesParser(policy=policy.default).parsebytes(raw)
             ensure_mail_item(db, original, message)

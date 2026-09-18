@@ -1,4 +1,3 @@
-import hashlib
 import os
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -100,6 +99,7 @@ from .security import (
     session_user,
     verify_password,
 )
+from .storage import open_verified, read_verified
 from .trading_calendar import (
     CalendarUnavailable,
     PUBLIC_HOLIDAY_SOURCES,
@@ -3071,11 +3071,7 @@ def create_app(settings=None):
     ):
         doc = get_document(session, actor, document_id)
         require(session, actor, doc.manager_id, "download")
-        path = settings.storage / doc.storage_key
-        if not path.is_file():
-            raise HTTPException(503, "归档原件暂不可用，请联系管理员")
-        if hashlib.sha256(path.read_bytes()).hexdigest() != doc.sha256:
-            raise HTTPException(503, "原件完整性校验失败，已阻止下载，请联系管理员")
+        path = open_verified(settings, doc, action="下载")
         audit(session, actor, doc.manager_id, "document.downloaded", doc.id)
         return FileResponse(
             path,
@@ -3090,11 +3086,7 @@ def create_app(settings=None):
     ):
         doc = get_document(session, actor, document_id)
         require(session, actor, doc.manager_id, "download")
-        path = settings.storage / doc.storage_key
-        if not path.is_file():
-            raise HTTPException(503, "归档原件暂不可用，请联系管理员")
-        if hashlib.sha256(path.read_bytes()).hexdigest() != doc.sha256:
-            raise HTTPException(503, "原件完整性校验失败，已阻止查看，请联系管理员")
+        path = open_verified(settings, doc, action="查看")
         audit(session, actor, doc.manager_id, "document.previewed", doc.id)
         suffix = Path(doc.filename).suffix.lower()
         inline_types = {
@@ -3804,12 +3796,7 @@ def create_app(settings=None):
         if item.category == "investor_redemption":
             require(session, actor, item.manager_id, "investor_read")
         original = get_document(session, actor, item.document_id)
-        path = settings.storage / original.storage_key
-        if not path.is_file():
-            raise HTTPException(503, "邮件原件暂不可用，请联系管理员")
-        raw = path.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != original.sha256:
-            raise HTTPException(503, "邮件原件完整性校验失败，已阻止展示")
+        raw = read_verified(settings, original, subject="邮件原件", action="展示")
         try:
             message = BytesParser(policy=policy.default).parsebytes(raw)
         except Exception as exc:

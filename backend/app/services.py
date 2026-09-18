@@ -36,6 +36,7 @@ from .models import (
 )
 from .parsing import business_date, numeric, parse
 from .security import audit
+from .storage import read_verified
 
 
 INVESTOR_POSITION_HEADERS = {
@@ -193,11 +194,9 @@ def import_investor_position_documents(db, settings, limit=50):
                 )
             )
             continue
-        path = settings.storage / document.storage_key
-        if not path.is_file():
-            continue
-        content = path.read_bytes()
-        if hashlib.sha256(content).hexdigest() != document.sha256:
+        try:
+            content = read_verified(settings, document, action="解析")
+        except HTTPException:
             continue
         try:
             rows = _position_rows(content)
@@ -1014,7 +1013,6 @@ def process_document(db, settings, document, actor=None):
         db.add(job)
         db.flush()
     job.status, job.updated_at = "processing", now()
-    path = settings.storage / document.storage_key
     try:
         metadata = dict(document.metadata_json or {})
         if document.parent_id:
@@ -1030,7 +1028,10 @@ def process_document(db, settings, document, actor=None):
             "source": document.source,
         }
         result = parse(
-            document.filename, path.read_bytes(), settings.max_rows, context=context
+            document.filename,
+            read_verified(settings, document, action="解析"),
+            settings.max_rows,
+            context=context,
         )
     except Exception as exc:
         # Preserve raw evidence and expose only bounded parser diagnostics.
