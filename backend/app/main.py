@@ -45,7 +45,15 @@ from .mailbox_security import (
     test_connection,
 )
 from .nav_export import build_nav_export
-from .investor_shares import calculate_current_position, event_date as share_event_date
+from .investor_shares import (
+    calculate_current_position,
+    create_share_review_task,
+    event_date as share_event_date,
+    resolve_share_review_tasks,
+    share_event_result,
+    share_ledger_result,
+    update_snapshot_review_tasks,
+)
 from .models import (
     AuditEvent,
     Document,
@@ -638,190 +646,6 @@ def create_app(settings=None):
         }
         action.updated_at = now()
         action.revision += 1
-
-    def share_event_result(session, event):
-        product = session.get(Product, event.product_id)
-        share = session.get(ShareClass, event.share_id) if event.share_id else None
-        mail_item = session.get(MailItem, event.source_mail_item_id) if event.source_mail_item_id else None
-        document = session.get(Document, event.source_document_id) if event.source_document_id else None
-        values = row(event)
-        for field in (
-            "requested_amount", "confirmed_amount", "units_delta", "unit_nav",
-            "fee_amount", "balance_after",
-        ):
-            values[field] = str(getattr(event, field)) if getattr(event, field) is not None else None
-        return {
-            **values,
-            "product_name": product.name if product else "",
-            "share_name": share.name if share else None,
-            "source_mail_title": mail_item.title if mail_item else None,
-            "source_document_name": document.filename if document else None,
-        }
-
-    def share_ledger_result(session, investor, product_id=None):
-        event_query = select(InvestorShareEvent).where(
-            InvestorShareEvent.investor_id == investor.id
-        )
-        snapshot_query = select(InvestorPositionSnapshot).where(
-            InvestorPositionSnapshot.investor_id == investor.id
-        )
-        if product_id:
-            event_query = event_query.where(InvestorShareEvent.product_id == product_id)
-            snapshot_query = snapshot_query.where(InvestorPositionSnapshot.product_id == product_id)
-        events = list(session.scalars(event_query.order_by(
-            InvestorShareEvent.effective_date.desc(),
-            InvestorShareEvent.confirmation_date.desc(),
-            InvestorShareEvent.created_at.desc(),
-        )))
-        snapshots = list(session.scalars(snapshot_query.order_by(
-            InvestorPositionSnapshot.as_of_date.desc(),
-            InvestorPositionSnapshot.created_at.desc(),
-        )))
-        events_by_position = {}
-        for event in events:
-            events_by_position.setdefault((event.product_id, event.share_id), []).append(event)
-        snapshots_by_position = {}
-        for snapshot in snapshots:
-            snapshots_by_position.setdefault((snapshot.product_id, snapshot.share_id), []).append(snapshot)
-        position_rows = []
-        for key in sorted(set(events_by_position) | set(snapshots_by_position)):
-            linked_product = session.get(Product, key[0])
-            linked_share = session.get(ShareClass, key[1]) if key[1] else None
-            position = calculate_current_position(
-                events_by_position.get(key, []), snapshots_by_position.get(key, [])
-            )
-            if position.latest_event is None and position.latest_snapshot is None:
-                continue
-            calculated = position.confirmed_delta_total
-            latest_event = position.latest_event
-            snapshot = position.latest_snapshot
-            current_units = position.units
-            current_date = position.as_of_date
-            current_source = position.source
-            comparable_balance = None
-            if (
-                snapshot
-                and latest_event
-                and share_event_date(latest_event) == snapshot.as_of_date
-                and latest_event.balance_after is not None
-            ):
-                comparable_balance = latest_event.balance_after
-            difference = snapshot.units - comparable_balance if comparable_balance is not None else None
-            position_rows.append({
-                "product_id": key[0],
-                "product_name": linked_product.name if linked_product else "",
-                "share_id": key[1],
-                "share_name": linked_share.name if linked_share else None,
-                "confirmed_units": str(calculated) if calculated is not None else None,
-                "latest_snapshot_units": str(snapshot.units) if snapshot else None,
-                "snapshot_as_of_date": snapshot.as_of_date if snapshot else None,
-                "difference": str(difference) if difference is not None else None,
-                "current_units": str(current_units) if current_units is not None else None,
-                "current_as_of_date": current_date,
-                "current_source": current_source,
-            })
-        return {
-            "events": [share_event_result(session, event) for event in events],
-            "positions": position_rows,
-            "snapshots": [
-                {
-                    **row(snapshot),
-                    "units": str(snapshot.units),
-                    "product_name": session.get(Product, snapshot.product_id).name,
-                    "share_name": session.get(ShareClass, snapshot.share_id).name
-                    if snapshot.share_id else None,
-                }
-                for snapshot in snapshots
-            ],
-        }
-
-    def create_share_review_task(session, event, reason, details=None):
-        return task(
-            session,
-            event.manager_id,
-            "investor_share",
-            f"investor_share:{event.id}",
-            {
-                "share_event_id": event.id,
-                "investor_id": event.investor_id,
-                "source_mail_item_id": event.source_mail_item_id,
-                "document_id": event.source_document_id,
-                "reason": reason,
-                **(details or {}),
-            },
-            event.product_id,
-            event.share_id,
-            share_event_date(event) or None,
-        )
-
-    def resolve_share_review_tasks(session, event, actor, reason):
-        issues = list(session.scalars(select(ExceptionTask).where(
-            ExceptionTask.manager_id == event.manager_id,
-            ExceptionTask.kind == "investor_share",
-            ExceptionTask.status != "resolved",
-        )))
-        for issue in issues:
-            if issue.payload.get("share_event_id") != event.id:
-                continue
-            resolve_issue(
-                session,
-                issue,
-                {
-                    "via": "investor_share_status",
-                    "share_event_id": event.id,
-                    "status": event.status,
-                    "reason": reason,
-                },
-                actor=actor,
-                audit_action="exception.investor_share_resolved",
-            )
-
-    def update_snapshot_review_tasks(session, snapshot, actor, difference):
-        for issue in session.scalars(select(ExceptionTask).where(
-            ExceptionTask.manager_id == snapshot.manager_id,
-            ExceptionTask.kind == "investor_share",
-            ExceptionTask.product_id == snapshot.product_id,
-            ExceptionTask.status != "resolved",
-        )):
-            if (
-                issue.payload.get("reason") != "position_difference"
-                or issue.payload.get("investor_id") != snapshot.investor_id
-                or issue.payload.get("share_id") != snapshot.share_id
-            ):
-                continue
-            resolve_issue(
-                session,
-                issue,
-                {
-                    "via": "new_position_snapshot",
-                    "snapshot_id": snapshot.id,
-                    "as_of_date": snapshot.as_of_date,
-                },
-                actor=actor,
-                audit_action="exception.investor_share_snapshot_superseded",
-            )
-        if difference is None or difference == 0:
-            return None
-        return task(
-            session,
-            snapshot.manager_id,
-            "investor_share",
-            f"investor_share_snapshot:{snapshot.id}",
-            {
-                "snapshot_id": snapshot.id,
-                "investor_id": snapshot.investor_id,
-                "share_id": snapshot.share_id,
-                "source_mail_item_id": snapshot.source_mail_item_id,
-                "document_id": snapshot.source_document_id,
-                "reason": "position_difference",
-                "message": "托管份额快照与同日确认后份额不一致。",
-                "difference": str(difference),
-                "as_of_date": snapshot.as_of_date,
-            },
-            snapshot.product_id,
-            snapshot.share_id,
-            snapshot.as_of_date,
-        )
 
     def get_issue(session, actor, issue_id):
         issue = session.get(ExceptionTask, issue_id)

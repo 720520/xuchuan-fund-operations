@@ -1,6 +1,7 @@
 import { MailWorkspace } from "./mail-workspace";
 import { ReceiptSettings, type ReceiptPolicy } from "./receipt-settings";
 import { OperationCalendar } from "./operation-calendar";
+import { OverviewPage } from "./pages/OverviewPage";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
@@ -1709,241 +1710,43 @@ function Workspace({
               )}
               <ErrorNote error={productsState.error} />
               {view === "overview" && (
-                <>
-                  <PageTitle
-                    eyebrow="A CLEARER DAY, AHEAD"
-                    title={`${me.name}，工作从容一些。`}
-                    text="每日净值，资料归档，以及需要你确认的事项。"
-                  >
-                    {perm?.write && (
-                      <Button
-                        className="primary-action"
-                        onClick={() => setModal({ kind: "upload" })}
-                      >
-                        <Upload size={15} />
-                        上传材料
-                      </Button>
-                    )}
-                  </PageTitle>
-                  <div className="metrics">
-                    <div>
-                      <span>在管产品</span>
-                      <strong>
-                        {products.length}
-                        <small>只</small>
-                      </strong>
-                      <p>当前可查看范围</p>
-                    </div>
-                    <div>
-                      <span>已有有效净值</span>
-                      <strong>
-                        {shares.filter((s) => s.latest).length}
-                        <small>/ {shares.length} 类份额</small>
-                      </strong>
-                      <p>{productsWithoutShares.length > 0
-                        ? `${productsWithoutShares.length} 只产品尚未建立份额`
-                        : "按各份额独立记录"}</p>
-                    </div>
-                    <div>
-                      <span>等待处理</span>
-                      <strong>
-                        {pending.length}
-                        <small>项</small>
-                      </strong>
-                      <p>牌照内全员共享处理</p>
-                    </div>
-                    <div>
-                      <span>归档材料</span>
-                      <strong>
-                        {perm?.archive ? (summaryState.data?.archived ?? docs.length) : "—"}
-                        <small>份</small>
-                      </strong>
-                      <p>归档总数 · 含原始邮件与附件</p>
-                    </div>
-                  </div>
-                  <section className="receipt-progress">
-                    <div>
-                      <Activity size={17} />
-                      <strong>今日处理进度</strong>
-                      <span>今日写入 / 确认事件 {summaryState.data?.processed_today ?? 0} 次</span>
-                    </div>
-                    <label>
-                      核对估值日{" "}
-                      <input
-                        type="date"
-                        value={effectiveCheckDate}
-                        onChange={(e) => {
-                          if (e.target.value) setCheckDate(e.target.value);
-                        }}
-                      />
-                    </label>
-                    <ErrorNote error={summaryState.error || receiptState.error || receiptState.data?.calendar_error || undefined} />
-                    <div className="progress-track">
-                      <div
-                        style={{
-                          width: `${summaryState.data?.expected ? (summaryState.data.confirmed / summaryState.data.expected) * 100 : 0}%`,
-                        }}
-                      />
-                    </div>
-                    <small>
-                      指定估值日：应收 {summaryState.data?.expected ?? 0} 类份额 · 已收到{" "}
-                      {summaryState.data?.received ?? 0} · 已有效确认{" "}
-                      {summaryState.data?.confirmed ?? 0}。按交易日历和日／周频规则统计；收到材料不代表净值已确认。
-                    </small>
-                  </section>
-                  <div className="live-overview-grid">
-                    <section className="panel" ref={overviewNavPanelRef}>
-                      <div className="panel-head">
-                        <div>
-                          <h2>净值，一目了然</h2>
-                          <p>全部在管产品及其份额的最新有效数据</p>
-                        </div>
-                        <Button variant="ghost" onClick={() => go("nav")}>
-                          查看全部
-                          <ArrowRight size={14} />
-                        </Button>
-                      </div>
-                      {overviewNavRows.length ? (
-                        <>
-                        <Table>
-                          <TableHeader>
-                            <TableRow>
-                              <TableHead>产品 / 份额</TableHead>
-                              <TableHead>单位净值</TableHead>
-                              <TableHead>估值日期</TableHead>
-                              <TableHead>状态</TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {visibleOverviewNavRows.map((s) => (
-                              <TableRow key={s.id}>
-                                <TableCell>
-                                  <button
-                                    className="text-link"
-                                    onClick={() => {
-                                      setSelectedProduct(s.product.id);
-                                      setSelectedShare(s.missingShare ? "" : s.id);
-                                      go("nav");
-                                    }}
-                                  >
-                                    {s.product.name}
-                                  </button>
-                                  <small className="block-sub">
-                                    {s.name} · {s.product.code}
-                                  </small>
-                                </TableCell>
-                                <TableCell className="numeric">
-                                  {s.missingShare ? "—" : number(s.latest?.unit_nav)}
-                                </TableCell>
-                                <TableCell>{s.latest?.valuation_date || "—"}</TableCell>
-                                <TableCell>
-                                  <Status
-                                    state={
-                                      s.latest?.reversal
-                                        ? "reversal"
-                                        : s.latest
-                                          ? "completed"
-                                          : "open"
-                                    }
-                                    text={
-                                      s.latest?.reversal
-                                        ? "反账后"
-                                        : s.missingShare
-                                          ? "待建立份额"
-                                        : s.latest
-                                          ? "已确认"
-                                          : "等待净值"
-                                    }
-                                  />
-                                </TableCell>
-                              </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                        <div className="table-footer overview-nav-pagination">
-                          <span>
-                            第 {effectiveOverviewNavPage * overviewNavPageSize + 1}–{Math.min((effectiveOverviewNavPage + 1) * overviewNavPageSize, overviewNavRows.length)} 条，共 {overviewNavRows.length} 条
-                          </span>
-                          {overviewNavPageCount > 1 && (
-                            <div className="row-actions">
-                              <Button
-                                variant="ghost"
-                                disabled={effectiveOverviewNavPage === 0}
-                                onClick={() => setOverviewNavPage((page) => Math.max(0, page - 1))}
-                              >上一页</Button>
-                              <Button
-                                variant="ghost"
-                                disabled={effectiveOverviewNavPage >= overviewNavPageCount - 1}
-                                onClick={() => setOverviewNavPage((page) => Math.min(overviewNavPageCount - 1, page + 1))}
-                              >下一页</Button>
-                            </div>
-                          )}
-                        </div>
-                        </>
-                      ) : (
-                        <Empty
-                          title="从第一只产品开始"
-                          text="当前没有在管产品；新建产品台账或上传托管附件后会显示在这里。"
-                        >
-                          {perm?.write && (
-                            <Button variant="outline" onClick={() => setModal({ kind: "product" })}>
-                              <Plus size={14} />
-                              创建产品
-                            </Button>
-                          )}
-                        </Empty>
-                      )}
-                    </section>
-                    <div className="overview-side" ref={overviewSideRef}>
-                      <OperationCalendar managerId={managerId} revision={revision} />
-                      <section className="panel">
-                      <div className="panel-head">
-                        <div>
-                          <h2>需要你关注</h2>
-                          <p>异常有出处，处理有留痕</p>
-                        </div>
-                        <CircleAlert size={18} />
-                      </div>
-                      {pending.length ? (
-                        <div className="task-peek">
-                          {pending.slice(0, 4).map((t) => (
-                            <button
-                              key={t.id}
-                              onClick={() => {
-                                go("exceptions");
-                                setModal({ kind: "task", task: t });
-                              }}
-                            >
-                              <span className="task-dot" />
-                              <span>
-                                <strong>{taskLabel(t.kind)}</strong>
-                                <small>
-                                  {t.product_name} · {t.valuation_date || "请核对材料"}
-                                </small>
-                              </span>
-                              <ChevronRight size={14} />
-                            </button>
-                          ))}
-                        </div>
-                      ) : (
-                        <Empty
-                          title="暂无待处理事项"
-                          text="收到材料后，异常与未确认内容会汇集在这里。"
-                        />
-                      )}
-                      </section>
-                    </div>
-                  </div>
-                  <div className="callout">
-                    <ShieldCheck size={19} />
-                    <div>
-                      <strong>每一个数字，都应有来处。</strong>
-                      <p>
-                        此工作台使用真实持久化数据。邮件原件、上传附件、处理账号与净值历史版本均分别保留。
-                      </p>
-                    </div>
-                  </div>
-                </>
+                <OverviewPage
+                  meName={me.name}
+                  managerId={managerId}
+                  revision={revision}
+                  canWrite={Boolean(perm?.write)}
+                  canArchive={Boolean(perm?.archive)}
+                  products={products}
+                  shareCount={shares.length}
+                  effectiveShareCount={shares.filter((share) => share.latest).length}
+                  productsWithoutShares={productsWithoutShares.length}
+                  archivedCount={summaryState.data?.archived ?? docs.length}
+                  pending={pending}
+                  summary={summaryState.data}
+                  effectiveCheckDate={effectiveCheckDate}
+                  progressError={summaryState.error || receiptState.error || receiptState.data?.calendar_error || undefined}
+                  rows={visibleOverviewNavRows}
+                  totalRows={overviewNavRows.length}
+                  page={effectiveOverviewNavPage}
+                  pageSize={overviewNavPageSize}
+                  pageCount={overviewNavPageCount}
+                  navPanelRef={overviewNavPanelRef}
+                  sideRef={overviewSideRef}
+                  onUpload={() => setModal({ kind: "upload" })}
+                  onCreateProduct={() => setModal({ kind: "product" })}
+                  onCheckDate={setCheckDate}
+                  onGoNav={() => go("nav")}
+                  onSelectNav={(row) => {
+                    setSelectedProduct(row.product.id);
+                    setSelectedShare(row.missingShare ? "" : row.id);
+                    go("nav");
+                  }}
+                  onPage={setOverviewNavPage}
+                  onOpenTask={(task) => {
+                    go("exceptions");
+                    setModal({ kind: "task", task });
+                  }}
+                />
               )}
               {view === "products" && (
                 <>
