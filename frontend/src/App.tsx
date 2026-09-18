@@ -5,6 +5,7 @@ import { OverviewPage } from "./pages/OverviewPage";
 import { ProductsPage } from "./pages/ProductsPage";
 import { NavPage } from "./pages/NavPage";
 import { ExceptionsPage } from "./pages/ExceptionsPage";
+import { AuditPage } from "./pages/AuditPage";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
@@ -2344,43 +2345,7 @@ function Workspace({
                 />
               )}
               {view === "audit" && (
-                <>
-                  <PageTitle
-                    eyebrow="A RECORD OF EVERY STEP"
-                    title="业务留痕"
-                    text="产品建档、数据确认、权限调整与材料下载，按发生顺序记录。"
-                  />
-                  <ErrorNote error={auditState.error} />
-                  <section className="panel">
-                    <div className="panel-head">
-                      <h2>最近 500 条操作记录</h2>
-                      <ShieldCheck size={18} />
-                    </div>
-                    {auditState.data?.length ? (
-                      <div className="audit-feed">
-                        {auditState.data.map((a) => (
-                          <article key={a.id}>
-                            <span className="audit-icon">
-                              <Check size={14} />
-                            </span>
-                            <div>
-                              <strong>{a.actor_name}</strong>
-                              <span className="audit-action">{a.action}</span>
-                              <small>{timestamp(a.created_at)}</small>
-                              <details>
-                                <summary>查看依据与对象标识</summary>
-                                <p>{a.object_id}</p>
-                                <pre>{JSON.stringify(a.details, null, 2)}</pre>
-                              </details>
-                            </div>
-                          </article>
-                        ))}
-                      </div>
-                    ) : (
-                      <Empty title="暂无操作记录" text="发生业务操作后，记录会出现在这里。" />
-                    )}
-                  </section>
-                </>
+                <AuditPage records={auditState.data} error={auditState.error} />
               )}
               {view === "settings" && (
                 <>
