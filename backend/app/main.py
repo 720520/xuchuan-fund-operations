@@ -44,6 +44,7 @@ from .mailbox_security import (
     test_connection,
 )
 from .nav_export import build_nav_export
+from .investor_shares import calculate_current_position, event_date as share_event_date
 from .models import (
     AuditEvent,
     Document,
@@ -656,9 +657,6 @@ def create_app(settings=None):
             "source_document_name": document.filename if document else None,
         }
 
-    def share_event_date(event):
-        return event.effective_date or event.confirmation_date or event.application_date or ""
-
     def share_ledger_result(session, investor, product_id=None):
         event_query = select(InvestorShareEvent).where(
             InvestorShareEvent.investor_id == investor.id
@@ -678,46 +676,34 @@ def create_app(settings=None):
             InvestorPositionSnapshot.as_of_date.desc(),
             InvestorPositionSnapshot.created_at.desc(),
         )))
-        superseded_event_ids = {
-            event.supersedes_event_id
-            for event in events
-            if event.status != "void" and event.supersedes_event_id
-        }
-        confirmed_units = {}
-        latest_confirmed_events = {}
+        events_by_position = {}
         for event in events:
-            if event.status != "confirmed" or event.id in superseded_event_ids:
-                continue
-            key = (event.product_id, event.share_id)
-            latest_confirmed_events.setdefault(key, event)
-            if event.units_delta is not None:
-                confirmed_units[key] = confirmed_units.get(key, Decimal("0")) + event.units_delta
-        latest_snapshots = {}
+            events_by_position.setdefault((event.product_id, event.share_id), []).append(event)
+        snapshots_by_position = {}
         for snapshot in snapshots:
-            latest_snapshots.setdefault((snapshot.product_id, snapshot.share_id), snapshot)
+            snapshots_by_position.setdefault((snapshot.product_id, snapshot.share_id), []).append(snapshot)
         position_rows = []
-        for key in sorted(set(confirmed_units) | set(latest_confirmed_events) | set(latest_snapshots)):
+        for key in sorted(set(events_by_position) | set(snapshots_by_position)):
             linked_product = session.get(Product, key[0])
             linked_share = session.get(ShareClass, key[1]) if key[1] else None
-            calculated = confirmed_units.get(key)
-            latest_event = latest_confirmed_events.get(key)
-            snapshot = latest_snapshots.get(key)
-            event_date = share_event_date(latest_event) if latest_event else ""
-            snapshot_date = snapshot.as_of_date if snapshot else ""
-            if snapshot and snapshot_date >= event_date:
-                current_units = snapshot.units
-                current_date = snapshot_date
-                current_source = "snapshot"
-            elif latest_event and latest_event.balance_after is not None:
-                current_units = latest_event.balance_after
-                current_date = event_date
-                current_source = "event_balance"
-            else:
-                current_units = calculated if calculated is not None else (snapshot.units if snapshot else None)
-                current_date = event_date or snapshot_date or None
-                current_source = "event_delta" if calculated is not None else "snapshot"
+            position = calculate_current_position(
+                events_by_position.get(key, []), snapshots_by_position.get(key, [])
+            )
+            if position.latest_event is None and position.latest_snapshot is None:
+                continue
+            calculated = position.confirmed_delta_total
+            latest_event = position.latest_event
+            snapshot = position.latest_snapshot
+            current_units = position.units
+            current_date = position.as_of_date
+            current_source = position.source
             comparable_balance = None
-            if snapshot and latest_event and event_date == snapshot_date and latest_event.balance_after is not None:
+            if (
+                snapshot
+                and latest_event
+                and share_event_date(latest_event) == snapshot.as_of_date
+                and latest_event.balance_after is not None
+            ):
                 comparable_balance = latest_event.balance_after
             difference = snapshot.units - comparable_balance if comparable_balance is not None else None
             position_rows.append({
@@ -2961,49 +2947,34 @@ def create_app(settings=None):
             confirmed_events.setdefault((event.product_id, event.investor_id), []).append(event)
 
         for key, values in relation_stats.items():
-            snapshots = snapshots_by_relation.get(key, [])
-            if snapshots:
-                units = sum((snapshot.units for snapshot in snapshots), Decimal("0"))
-                values.update(
-                    holding_status="active" if units > 0 else "historical",
-                    relation_source="position",
-                    current_units=str(units),
-                    as_of_date=max(snapshot.as_of_date for snapshot in snapshots),
-                )
-                continue
             events = confirmed_events.get(key, [])
-            if not events:
+            snapshots = snapshots_by_relation.get(key, [])
+            if not events and not snapshots:
                 continue
-            dated_events = sorted(
-                events,
-                key=lambda event: (
-                    event.effective_date or event.confirmation_date or event.application_date or "",
-                    event.created_at,
-                    event.id,
-                ),
-            )
-            latest_balance = next(
-                (event.balance_after for event in reversed(dated_events) if event.balance_after is not None),
-                None,
-            )
-            units = latest_balance
-            if units is None:
-                deltas = [event.units_delta for event in dated_events if event.units_delta is not None]
-                units = sum(deltas, Decimal("0")) if deltas else None
+            events_by_share = {}
+            for event in events:
+                events_by_share.setdefault(event.share_id, []).append(event)
+            snapshots_by_share = {}
+            for snapshot in snapshots:
+                snapshots_by_share.setdefault(snapshot.share_id, []).append(snapshot)
+            positions = [
+                calculate_current_position(
+                    events_by_share.get(share_id, []), snapshots_by_share.get(share_id, [])
+                )
+                for share_id in set(events_by_share) | set(snapshots_by_share)
+            ]
+            known = bool(positions) and all(position.units is not None for position in positions)
+            units = sum((position.units for position in positions), Decimal("0")) if known else None
+            as_of_dates = [position.as_of_date for position in positions if position.as_of_date]
             values.update(
-                holding_status="active" if units is not None and units > 0 else "historical",
-                relation_source="transaction",
+                holding_status=(
+                    "active" if units is not None and units > 0
+                    else "historical" if units is not None
+                    else "confirmed"
+                ),
+                relation_source="position" if snapshots else "transaction",
                 current_units=str(units) if units is not None else None,
-                as_of_date=max(
-                    (
-                        event.effective_date
-                        or event.confirmation_date
-                        or event.application_date
-                        or ""
-                        for event in dated_events
-                    ),
-                    default="",
-                ) or None,
+                as_of_date=max(as_of_dates, default=None),
             )
 
         checklist_rules = {

@@ -346,7 +346,12 @@ export type InvestorShareLedger = {
     difference: string | null;
     current_units: string | null;
     current_as_of_date: string | null;
-    current_source: "snapshot" | "event_balance" | "event_delta";
+    current_source:
+      | "snapshot"
+      | "event_balance"
+      | "snapshot_plus_events"
+      | "event_balance_plus_events"
+      | "unconfirmed";
   }[];
   snapshots: {
     id: string;
