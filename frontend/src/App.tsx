@@ -1,11 +1,12 @@
 import { MailWorkspace } from "./mail-workspace";
-import { ReceiptSettings, type ReceiptPolicy } from "./receipt-settings";
+import { type ReceiptPolicy } from "./receipt-settings";
 import { OperationCalendar } from "./operation-calendar";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ProductsPage } from "./pages/ProductsPage";
 import { NavPage } from "./pages/NavPage";
 import { ExceptionsPage } from "./pages/ExceptionsPage";
 import { AuditPage } from "./pages/AuditPage";
+import { SettingsPage } from "./pages/SettingsPage";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
@@ -100,7 +101,6 @@ import {
   ProductForm,
   ScheduleForm,
   UploadForm,
-  roles,
   val,
 } from "./forms";
 
@@ -2348,183 +2348,55 @@ function Workspace({
                 <AuditPage records={auditState.data} error={auditState.error} />
               )}
               {view === "settings" && (
-                <>
-                  <PageTitle
-                    eyebrow="THE RIGHT ACCESS, IN THE RIGHT PLACE"
-                    title="组织与权限"
-                    text="按牌照授权；一个账号可以属于多个牌照。"
-                  >
-                    {perm?.admin && (
-                      <Button onClick={() => setModal({ kind: "member" })}>
-                        <Plus />
-                        创建成员
-                      </Button>
-                    )}
-                  </PageTitle>
-                  <ErrorNote error={membersState.error} />
-                  <ErrorNote error={receiptState.error} />
-                  {perm?.admin && receiptState.data && <ReceiptSettings key={managerId + String(receiptState.data.enabled) + receiptState.data.followup_time} managerId={managerId} policy={receiptState.data} done={done} />}
-                  <section className="panel">
-                    <div className="panel-head">
-                      <h2>成员与角色</h2>
-                      <span className="muted">{manager.name}</span>
-                    </div>
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          {["成员", "角色", "下载权限", "操作"].map((s) => (
-                            <TableHead key={s}>{s}</TableHead>
-                          ))}
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {members.map((m) => (
-                          <TableRow key={m.user_id}>
-                            <TableCell>
-                              <strong>{m.name}</strong>
-                              <small className="block-sub">{m.email}</small>
-                            </TableCell>
-                            <TableCell>
-                              {m.roles.map((r) => roles[r] || r).join("、") || "已移除本牌照授权"}
-                            </TableCell>
-                            <TableCell>{m.can_download ? "已授权" : "未授权"}</TableCell>
-                            <TableCell>
-                              <Button
-                                variant="ghost"
-                                onClick={() => setModal({ kind: "member", member: m })}
-                              >
-                                调整授权
-                              </Button>
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </section>
-                  <section className="panel panel-spaced">
-                    <div className="panel-head">
-                      <div>
-                        <h2>净值校验规则</h2>
-                        <p>单位净值为正、日期及币种等硬性规则始终启用。</p>
-                        <p>
-                          相邻有效估值日变化阈值：
-                          {rulesState.data?.max_nav_change
-                            ? number(Number(rulesState.data.max_nav_change) * 100, 2) + "%"
-                            : "未启用，等待管理员配置"}
-                        </p>
-                      </div>
-                      <Button variant="outline" onClick={() => setModal({ kind: "rules" })}>
-                        配置异常阈值
-                      </Button>
-                    </div>
-                  </section>
-                  <section className="panel panel-spaced">
-                    <div className="panel-head">
-                      <div>
-                        <h2>邮箱接入</h2>
-                        <p>管理员可管理多个邮箱；授权码加密保存且永不回显。</p>
-                      </div>
-                      <Button variant="outline" onClick={() => setModal({ kind: "mailbox" })}>
-                        <Plus />
-                        登记邮箱
-                      </Button>
-                    </div>
-                    {boxes.length ? (
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            {["邮箱", "同步范围", "最近同步", "状态", "操作"].map((s) => (
-                              <TableHead key={s}>{s}</TableHead>
-                            ))}
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {boxes.map((b) => (
-                            <TableRow key={b.id}>
-                              <TableCell>
-                                {b.label}
-                                <small className="block-sub">{b.username || "待完善账号"}</small>
-                                <small className="block-sub">
-                                  {b.host ? `${b.host}:${b.port} · ${b.tls.toUpperCase()}` : "旧版服务器配置"}
-                                </small>
-                              </TableCell>
-                              <TableCell>{b.all_folders ? "所有文件夹" : "仅收件箱"}<small className="block-sub">自 {b.since}</small></TableCell>
-                              <TableCell>{timestamp(b.last_sync)}</TableCell>
-                              <TableCell>
-                                <Status
-                                  state={b.error ? "review" : b.enabled ? "completed" : "open"}
-                                  text={b.error ? "同步异常" : b.enabled ? "已启用" : "已停用"}
-                                />
-                                {b.error && <small className="block-sub">{b.error}</small>}
-                              </TableCell>
-                              <TableCell>
-                                <div className="table-actions">
-                                  <Button variant="ghost" onClick={() => setModal({ kind: "mailbox", mailbox: b })}>
-                                    编辑
-                                  </Button>
-                                  {b.credential_configured && (
-                                    <Button
-                                      variant="ghost"
-                                      onClick={async () => {
-                                        try {
-                                          const result = await post<{ folders: string[] }>(`${base}/mailboxes/${b.id}/test`);
-                                          setFeedback(`连接成功，可读取 ${result.folders.length} 个文件夹。`);
-                                        } catch (error) {
-                                          setFeedback((error as Error).message);
-                                        }
-                                      }}
-                                    >
-                                      测试连接
-                                    </Button>
-                                  )}
-                                  <Button
-                                    variant="ghost"
-                                    onClick={async () => {
-                                      try {
-                                        await put(`${base}/mailboxes/${b.id}`, {
-                                          label: b.label,
-                                          host: b.host,
-                                          port: b.port,
-                                          tls: b.tls,
-                                          username: b.username,
-                                          password: null,
-                                          since: b.since,
-                                          all_folders: b.all_folders,
-                                          send_id: b.send_id,
-                                          enabled: !b.enabled,
-                                        });
-                                        setFeedback(b.enabled ? "邮箱已停用，历史归档仍保留。" : "邮箱已启用。");
-                                        refresh();
-                                      } catch (error) {
-                                        setFeedback((error as Error).message);
-                                      }
-                                    }}
-                                  >
-                                    {b.enabled ? "停用" : "启用"}
-                                  </Button>
-                                </div>
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    ) : (
-                      <Empty
-                        title="未登记邮箱"
-                        text="点击“登记邮箱”，填写服务器和客户端授权码；测试成功后开始只读同步。"
-                      />
-                    )}
-                  </section>
-                  <div className="callout">
-                    <ShieldCheck size={19} />
-                    <div>
-                      <strong>管理权限，不等于业务操作权限。</strong>
-                      <p>
-                        创建产品、上传和日常补录需运营权限；异常由当前牌照成员共享处理。管理员拥有本牌照全部页面与操作权限；跨牌照关联和密码重置由部署工具完成。
-                      </p>
-                    </div>
-                  </div>
-                </>
+                <SettingsPage
+                  isAdmin={Boolean(perm?.admin)}
+                  managerId={managerId}
+                  managerName={manager.name}
+                  members={members}
+                  membersError={membersState.error}
+                  receipt={receiptState.data}
+                  receiptError={receiptState.error}
+                  maxNavChange={rulesState.data?.max_nav_change}
+                  mailboxes={boxes}
+                  onDone={done}
+                  onCreateMember={() => setModal({ kind: "member" })}
+                  onEditMember={(member) => setModal({ kind: "member", member })}
+                  onConfigureRules={() => setModal({ kind: "rules" })}
+                  onCreateMailbox={() => setModal({ kind: "mailbox" })}
+                  onEditMailbox={(mailbox) => setModal({ kind: "mailbox", mailbox })}
+                  onTestMailbox={async (mailbox) => {
+                    try {
+                      const result = await post<{ folders: string[] }>(
+                        `${base}/mailboxes/${mailbox.id}/test`,
+                      );
+                      setFeedback(`连接成功，可读取 ${result.folders.length} 个文件夹。`);
+                    } catch (error) {
+                      setFeedback((error as Error).message);
+                    }
+                  }}
+                  onToggleMailbox={async (mailbox) => {
+                    try {
+                      await put(`${base}/mailboxes/${mailbox.id}`, {
+                        label: mailbox.label,
+                        host: mailbox.host,
+                        port: mailbox.port,
+                        tls: mailbox.tls,
+                        username: mailbox.username,
+                        password: null,
+                        since: mailbox.since,
+                        all_folders: mailbox.all_folders,
+                        send_id: mailbox.send_id,
+                        enabled: !mailbox.enabled,
+                      });
+                      setFeedback(
+                        mailbox.enabled ? "邮箱已停用，历史归档仍保留。" : "邮箱已启用。",
+                      );
+                      refresh();
+                    } catch (error) {
+                      setFeedback((error as Error).message);
+                    }
+                  }}
+                />
               )}
             </>
           )}
