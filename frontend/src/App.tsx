@@ -1,4 +1,3 @@
-import { MailWorkspace } from "./mail-workspace";
 import { type ReceiptPolicy } from "./receipt-settings";
 import { OperationCalendar } from "./operation-calendar";
 import { OverviewPage } from "./pages/OverviewPage";
@@ -7,6 +6,7 @@ import { NavPage } from "./pages/NavPage";
 import { ExceptionsPage } from "./pages/ExceptionsPage";
 import { AuditPage } from "./pages/AuditPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { MailPage } from "./pages/MailPage";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
@@ -1746,30 +1746,47 @@ function Workspace({
                   onManual={() => setModal({ kind: "nav" })}
                 />
               )}
-              {(view === "mail" || view === "upload") && (
+              {view === "mail" && base && (
+                <MailPage
+                  managerId={managerId}
+                  base={base}
+                  mailboxes={boxes}
+                  mailboxesError={boxesState.error}
+                  documentsError={docsState.error}
+                  revision={revision}
+                  canWrite={Boolean(perm?.write)}
+                  canManageShares={Boolean(perm?.investor_write)}
+                  target={mailTarget}
+                  renderDetail={(item) => (
+                    <MailDetailView
+                      key={item.id}
+                      item={item}
+                      canDownload={Boolean(perm?.download)}
+                    />
+                  )}
+                  onUpload={() => setModal({ kind: "upload" })}
+                  onAction={(item) => setModal({ kind: "mail-action", item })}
+                  onClassify={(item) => setModal({ kind: "mail-classify", item })}
+                  onShareEvent={(item) => setModal({ kind: "share-event", sourceMail: item })}
+                  onPositionSnapshot={(item) =>
+                    setModal({ kind: "position-snapshot", sourceMail: item })
+                  }
+                />
+              )}
+              {view === "upload" && (
                 <>
                   <PageTitle
-                    eyebrow={view === "mail" ? "THE ORIGINAL, ALWAYS" : "FROM MATERIAL TO DATA"}
-                    title={view === "mail" ? "邮件中心" : "资料中心"}
-                    text={
-                      view === "mail"
-                        ? "默认聚焦需要处理的业务邮件；自动处理的数据邮件仍可通过搜索或全部邮件查找。"
-                        : "先处理需要行动的资料，再从产品或投资者档案查清原件、关系和处理依据。"
-                    }
+                    eyebrow="FROM MATERIAL TO DATA"
+                    title="资料中心"
+                    text="先处理需要行动的资料，再从产品或投资者档案查清原件、关系和处理依据。"
                   >
-                    {view === "mail" && perm?.write && (
+                    {perm?.write && (
                       <Button onClick={() => setModal({ kind: "upload" })}>
                         <Upload />
                         上传资料
                       </Button>
                     )}
-                    {view === "upload" && perm?.write && (
-                      <Button onClick={() => setModal({ kind: "upload" })}>
-                        <Upload />
-                        上传资料
-                      </Button>
-                    )}
-                    {view === "upload" && perm?.investor_write && (
+                    {perm?.investor_write && (
                       <Button variant="outline" onClick={() => setModal({ kind: "investor" })}>
                         <Plus />
                         建立投资者
@@ -1777,18 +1794,6 @@ function Workspace({
                     )}
                   </PageTitle>
                   <ErrorNote error={docsState.error} />
-                  {view === "mail" && base && (
-                    <MailWorkspace key={managerId} base={base} boxes={boxes} boxesError={boxesState.error}
-                      revision={revision} canWrite={Boolean(perm?.write)} canManageShares={Boolean(perm?.investor_write)}
-                      target={mailTarget}
-                      renderDetail={(item) => <MailDetailView key={item.id} item={item} canDownload={Boolean(perm?.download)} />}
-                      onAction={(item) => setModal({ kind: "mail-action", item })}
-                      onClassify={(item) => setModal({ kind: "mail-classify", item })}
-                      onShareEvent={(item) => setModal({ kind: "share-event", sourceMail: item })}
-                      onPositionSnapshot={(item) => setModal({ kind: "position-snapshot", sourceMail: item })} />
-                  )}
-                  {view === "upload" && (
-                    <>
                       <div className="view-tabs material-primary-tabs" aria-label="资料中心视图">
                         <button
                           className={effectiveMaterialSection === "pending" ? "current" : ""}
@@ -2323,8 +2328,6 @@ function Workspace({
                           <p>投资者及其关联资料只向本牌照有权限的运营、管理员及合规角色开放；主体档案中的“暂无待处理”仅表示当前没有未整理或解析中的原件，不代表业务已经核验完成。</p>
                         </div>
                       )}
-                    </>
-                  )}
                 </>
               )}
               {view === "exceptions" && (
