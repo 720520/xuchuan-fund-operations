@@ -4,7 +4,6 @@ import {
   ArrowRight,
   ChevronRight,
   CircleAlert,
-  Layers3,
   Plus,
   ShieldCheck,
   Upload,
@@ -12,6 +11,7 @@ import {
 
 import { number, taskLabel, type Nav, type Product, type Task } from "../api";
 import { Button } from "../components/ui/button";
+import { Empty, Status } from "../components/workspace-primitives";
 import {
   Table,
   TableBody,
@@ -68,26 +68,6 @@ type Props = {
   onPage: (page: number) => void;
   onOpenTask: (task: Task) => void;
 };
-
-function Status({ state, text }: { state: string; text: string }) {
-  return (
-    <span className={`status ${state === "open" ? "amber" : state === "reversal" ? "clay" : ""}`}>
-      <i />
-      {text}
-    </span>
-  );
-}
-
-function Empty({ title, text, children }: React.PropsWithChildren<{ title: string; text: string }>) {
-  return (
-    <div className="live-empty">
-      <Layers3 size={30} />
-      <h2>{title}</h2>
-      <p>{text}</p>
-      {children}
-    </div>
-  );
-}
 
 export function OverviewPage(props: Props) {
   const {

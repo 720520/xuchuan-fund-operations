@@ -2,6 +2,7 @@ import { MailWorkspace } from "./mail-workspace";
 import { ReceiptSettings, type ReceiptPolicy } from "./receipt-settings";
 import { OperationCalendar } from "./operation-calendar";
 import { OverviewPage } from "./pages/OverviewPage";
+import { ProductsPage } from "./pages/ProductsPage";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
@@ -40,6 +41,7 @@ import {
   YAxis,
 } from "recharts";
 import { Button } from "./components/ui/button";
+import { Empty, ErrorNote, PageTitle, Status } from "./components/workspace-primitives";
 import { Input } from "./components/ui/input";
 import {
   Dialog,
@@ -597,63 +599,6 @@ function ShareSnapshotList({ rows, renderSource }: { rows: InvestorShareLedger["
 function ShareSourceList({ events, snapshots, canDownload, onOpenMail }: { events: InvestorShareEvent[]; snapshots: InvestorShareLedger["snapshots"]; canDownload: boolean; onOpenMail: (id: string) => void }) {
   const sources = [...events.map((event) => ({ key: `event:${event.id}`, date: shareEventDate(event), title: event.source_mail_title || event.source_document_name || `${event.product_name}份额业务材料`, mailId: event.source_mail_item_id, documentId: event.source_document_id, kind: "份额变动依据" })), ...snapshots.map((snapshot) => ({ key: `snapshot:${snapshot.id}`, date: snapshot.as_of_date, title: `${snapshot.product_name}托管份额快照`, mailId: snapshot.source_mail_item_id, documentId: snapshot.source_document_id, kind: "托管快照" }))].filter((source, index, rows) => rows.findIndex((candidate) => candidate.mailId && candidate.mailId === source.mailId || !candidate.mailId && candidate.documentId && candidate.documentId === source.documentId || candidate.key === source.key) === index);
   return sources.length ? <div className="share-source-grid">{sources.map((source) => <article key={source.key}><i>{source.mailId ? <Mail size={15} /> : <FileText size={15} />}</i><div><span>{source.kind}</span><strong>{source.title}</strong><small>{source.date || "日期待补充"} · 原件留存</small></div><div>{source.mailId ? <Button variant="outline" onClick={() => onOpenMail(source.mailId!)}>原始邮件</Button> : source.documentId && canDownload ? <a className="icon-link" href={`/api/documents/${source.documentId}/download`}><Download size={15} /></a> : null}</div></article>)}</div> : <Empty title="暂无来源材料" text="份额邮件和托管附件完成关联后会集中显示在这里。" />;
-}
-
-function Status({ state, text }: { state?: string; text?: string }) {
-  return (
-    <span
-      className={
-        "status " +
-        (state === "review" || state === "open" || state === "liquidating"
-          ? "amber"
-          : state === "reversal" || state === "liquidated" || state === "archived"
-            ? "clay"
-            : "")
-      }
-    >
-      <i />
-      {text || stageLabel(state || "")}
-    </span>
-  );
-}
-function Empty({ title, text, children }: { title: string; text: string; children?: ReactNode }) {
-  return (
-    <div className="live-empty">
-      <Layers3 size={30} />
-      <h2>{title}</h2>
-      <p>{text}</p>
-      {children}
-    </div>
-  );
-}
-function PageTitle({
-  eyebrow,
-  title,
-  text,
-  children,
-}: {
-  eyebrow: string;
-  title: string;
-  text: string;
-  children?: ReactNode;
-}) {
-  return (
-    <div className="page-heading">
-      <div>
-        <div className="eyebrow">{eyebrow}</div>
-        <h1>{title}</h1>
-        <p>{text}</p>
-      </div>
-      <div className="heading-buttons">{children}</div>
-    </div>
-  );
-}
-function ErrorNote({ error }: { error?: string }) {
-  return error ? (
-    <p role="alert" className="form-error">
-      {error}
-    </p>
-  ) : null;
 }
 
 function scrollableMailHtml(source: string) {
@@ -1749,291 +1694,40 @@ function Workspace({
                 />
               )}
               {view === "products" && (
-                <>
-                  <PageTitle
-                    eyebrow="YOUR FUND UNIVERSE"
-                    title="产品台账"
-                    text="每只产品、每类份额，都有清晰的归属。"
-                  >
-                    {perm?.write && (
-                      <div className="row-actions">
-                        <Button variant="outline" onClick={() => setModal({ kind: "filing" })}>
-                          新建产品备案
-                        </Button>
-                        <Button onClick={() => setModal({ kind: "product" })}>
-                          <Plus />
-                          人工创建产品
-                        </Button>
-                      </div>
-                    )}
-                  </PageTitle>
-                  {pendingProducts.length > 0 && (
-                    <section className="panel">
-                      <div className="panel-head">
-                        <div>
-                          <h2>待确认产品</h2>
-                          <p>来自邮件或上传附件，尚未写入正式产品台账。</p>
-                        </div>
-                        <span className="muted">{pendingProducts.length} 项</span>
-                      </div>
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            {["候选产品", "份额类别", "材料来源", "操作"].map((s) => (
-                              <TableHead key={s}>{s}</TableHead>
-                            ))}
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {pendingProducts.map(({ document, candidate, sourceCount, nameVariants }) => (
-                            <TableRow key={`${document.id}:${candidate.product_code || candidate.product_name}`}>
-                              <TableCell>
-                                <strong>{candidate.product_name || "名称待核对"}</strong>
-                                <small className="block-sub">{candidate.product_code || "代码待核对"}</small>
-                                {nameVariants.length > 1 && (
-                                  <small className="parse-error">名称存在 {nameVariants.length} 种写法，请核对</small>
-                                )}
-                              </TableCell>
-                              <TableCell>{candidate.share_class || "待核对"}</TableCell>
-                              <TableCell>
-                                {sourceLabel(document.source)}
-                                <small className="block-sub">{document.filename}</small>
-                                {sourceCount > 1 && <small className="block-sub">共 {sourceCount} 份历史材料</small>}
-                              </TableCell>
-                              <TableCell>
-                                {perm?.write && (
-                                  <Button
-                                    variant="outline"
-                                    onClick={() =>
-                                      setModal({
-                                        kind: "product",
-                                        candidate,
-                                        documentId: document.id,
-                                      })
-                                    }
-                                  >
-                                    核对并加入产品
-                                  </Button>
-                                )}
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </section>
-                  )}
-                  {filings.filter((f) => f.status === "in_progress").length > 0 && (
-                    <section className="panel">
-                      <div className="panel-head">
-                        <div>
-                          <h2>进行中的产品备案</h2>
-                          <p>第一阶段记录拟设产品；完整备案节点后续补充。</p>
-                        </div>
-                        <span className="muted">
-                          {filings.filter((f) => f.status === "in_progress").length} 项
-                        </span>
-                      </div>
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            {['拟设产品', '份额类别', '状态', '创建时间', '操作'].map((s) => (
-                              <TableHead key={s}>{s}</TableHead>
-                            ))}
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {filings
-                            .filter((f) => f.status === "in_progress")
-                            .map((f) => (
-                              <TableRow key={f.id}>
-                                <TableCell>
-                                  <strong>{f.name}</strong>
-                                  <small className="block-sub">{f.code}</small>
-                                </TableCell>
-                                <TableCell>{f.shares.join(" / ")}</TableCell>
-                                <TableCell><Status state={f.status} /></TableCell>
-                                <TableCell>{timestamp(f.created_at)}</TableCell>
-                                <TableCell>
-                                  {perm?.write && (
-                                    <Button
-                                      variant="outline"
-                                      onClick={() =>
-                                        void action(() => post(`/product-filings/${f.id}/complete`))
-                                      }
-                                    >
-                                      备案结束，加入产品
-                                    </Button>
-                                  )}
-                                </TableCell>
-                              </TableRow>
-                            ))}
-                        </TableBody>
-                      </Table>
-                    </section>
-                  )}
-                  <section className="panel">
-                    <div className="list-tools">
-                      <div className="search-inline">
-                        <Search size={16} />
-                        <Input
-                          aria-label="搜索产品"
-                          placeholder="搜索产品名称或代码"
-                          value={search}
-                          onChange={(e) => setSearch(e.target.value)}
-                        />
-                      </div>
-                      <label className="check-line compact-check">
-                        <input
-                          type="checkbox"
-                          checked={showHiddenProducts}
-                          onChange={(event) => setShowHiddenProducts(event.target.checked)}
-                        />
-                        显示已清算及已归档
-                      </label>
-                      <span className="muted">
-                        {displayedProducts.length} 只产品
-                        {showHiddenProducts &&
-                          ` · 已清算/归档 ${displayedProducts.filter((p) => ["liquidated", "archived"].includes(p.lifecycle_status)).length}`}
-                      </span>
-                    </div>
-                    {displayedProducts.length ? (
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            {[
-                              "产品名称",
-                              "生命周期",
-                              "份额类别",
-                              "发送频率",
-                              "接收截止",
-                              "策略 / 币种",
-                              "操作",
-                            ].map((s) => (
-                              <TableHead key={s}>{s}</TableHead>
-                            ))}
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {displayedProducts
-                            .filter((p) => (p.name + p.code).includes(search))
-                            .map((p) => (
-                              <TableRow
-                                key={p.id}
-                                className={
-                                  ["liquidated", "archived"].includes(p.lifecycle_status)
-                                    ? "muted-row"
-                                    : undefined
-                                }
-                              >
-                                <TableCell>
-                                  <strong>{p.name}</strong>
-                                  <small className="block-sub">{p.code}</small>
-                                </TableCell>
-                                <TableCell>
-                                  <Status
-                                    state={p.lifecycle_status}
-                                    text={lifecycleLabel(p.lifecycle_status)}
-                                  />
-                                  {p.lifecycle_date && (
-                                    <small className="block-sub">{p.lifecycle_date}</small>
-                                  )}
-                                </TableCell>
-                                <TableCell>{p.shares.map((s) => s.name).join(" / ")}</TableCell>
-                                <TableCell>
-                                  {!p.expected || p.frequency === "off"
-                                    ? "不纳入应收"
-                                    : p.frequency === "weekly"
-                                      ? "周频"
-                                      : "日频"}
-                                </TableCell>
-                                <TableCell>{p.frequency === "daily" ? "15:00" : p.cutoff}</TableCell>
-                                <TableCell>
-                                  {p.strategy || "未填写"}
-                                  <small className="block-sub">{p.currency}</small>
-                                </TableCell>
-                                <TableCell>
-                                  <div className="row-actions">
-                                    <Button
-                                      variant="ghost"
-                                      onClick={() => {
-                                        setSelectedProduct(p.id);
-                                        setSelectedShare("");
-                                        go("nav");
-                                      }}
-                                    >
-                                      查看
-                                    </Button>
-                                    {perm?.archive && (
-                                      <Button
-                                        variant="ghost"
-                                        onClick={() => {
-                                          setMaterialProduct(p.id);
-                                          setMaterialInvestor("");
-                                          setMaterialPerspective("product");
-                                          setMaterialSection(perm?.investor_read ? "relations" : "documents");
-                                          setMaterialPage(0);
-                                          go("upload");
-                                        }}
-                                      >
-                                        资料
-                                      </Button>
-                                    )}
-                                    {perm?.write && (
-                                      <Button
-                                        variant="ghost"
-                                        onClick={() => setModal({ kind: "upload", productId: p.id })}
-                                      >
-                                        上传资料
-                                      </Button>
-                                    )}
-                                    {perm?.write && (
-                                      <Button
-                                        variant="ghost"
-                                        onClick={() => setModal({ kind: "share", product: p })}
-                                        disabled={["liquidated", "archived"].includes(
-                                          p.lifecycle_status,
-                                        )}
-                                      >
-                                        增加份额
-                                      </Button>
-                                    )}
-                                    {perm?.admin && (
-                                      <Button
-                                        variant="ghost"
-                                        onClick={() => setModal({ kind: "schedule", product: p })}
-                                        disabled={["liquidated", "archived"].includes(
-                                          p.lifecycle_status,
-                                        )}
-                                      >
-                                        应收设置
-                                      </Button>
-                                    )}
-                                    {perm?.admin && (
-                                      <Button
-                                        variant="ghost"
-                                        onClick={() => setModal({ kind: "lifecycle", product: p })}
-                                      >
-                                        变更状态
-                                      </Button>
-                                    )}
-                                  </div>
-                                </TableCell>
-                              </TableRow>
-                            ))}
-                        </TableBody>
-                      </Table>
-                    ) : (
-                      <Empty
-                        title={productsState.loading ? "正在读取产品…" : "暂无产品"}
-                        text="可人工创建、从邮件候选确认，或在产品备案结束后转入。"
-                      />
-                    )}
-                    <div className="table-footer">
-                      <span>产品代码在同一管理人内唯一</span>
-                      <span>份额独立核对 · 管理人隔离</span>
-                    </div>
-                  </section>
-                </>
+                <ProductsPage
+                  canWrite={Boolean(perm?.write)}
+                  canArchive={Boolean(perm?.archive)}
+                  isAdmin={Boolean(perm?.admin)}
+                  loading={productsState.loading}
+                  pendingProducts={pendingProducts}
+                  filings={filings}
+                  products={displayedProducts}
+                  search={search}
+                  showHidden={showHiddenProducts}
+                  onSearch={setSearch}
+                  onShowHidden={setShowHiddenProducts}
+                  onCreateFiling={() => setModal({ kind: "filing" })}
+                  onCreateProduct={() => setModal({ kind: "product" })}
+                  onConfirmCandidate={(candidate, documentId) => setModal({ kind: "product", candidate, documentId })}
+                  onCompleteFiling={(id) => void action(() => post(`/product-filings/${id}/complete`))}
+                  onViewNav={(product) => {
+                    setSelectedProduct(product.id);
+                    setSelectedShare("");
+                    go("nav");
+                  }}
+                  onViewMaterials={(product) => {
+                    setMaterialProduct(product.id);
+                    setMaterialInvestor("");
+                    setMaterialPerspective("product");
+                    setMaterialSection(perm?.investor_read ? "relations" : "documents");
+                    setMaterialPage(0);
+                    go("upload");
+                  }}
+                  onUpload={(product) => setModal({ kind: "upload", productId: product.id })}
+                  onAddShare={(product) => setModal({ kind: "share", product })}
+                  onSchedule={(product) => setModal({ kind: "schedule", product })}
+                  onLifecycle={(product) => setModal({ kind: "lifecycle", product })}
+                />
               )}
               {view === "nav" && (
                 <>
