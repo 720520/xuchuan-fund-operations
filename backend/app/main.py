@@ -27,6 +27,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import schemas as S
 from .access import register_access_routes
+from .audit_routes import register_audit_routes
 from .auth import register_auth_routes
 from .config import Settings
 from .calendar_refresh import read_status as calendar_refresh_status
@@ -3272,30 +3273,7 @@ def create_app(settings=None):
         )
         return {"ok": True}
 
-    @app.get("/api/managers/{manager_id}/audit")
-    def audit_trail(
-        manager_id: str, actor=Depends(user), session=Depends(db, scope="function")
-    ):
-        p = manager_permission(session, actor, manager_id)
-        if not (p["archive"] or p["admin"]):
-            raise HTTPException(403, "没有牌照日志查看权限")
-        events = list(
-            session.scalars(
-                select(AuditEvent)
-                .where(AuditEvent.manager_id == manager_id)
-                .order_by(AuditEvent.created_at.desc())
-                .limit(500)
-            )
-        )
-        return [
-            {
-                **row(e),
-                "actor_name": session.get(User, e.actor_id).name
-                if e.actor_id
-                else "系统",
-            }
-            for e in events
-        ]
+    register_audit_routes(app, db, user, manager_permission, row)
 
     register_access_routes(app, db, user, manager_permission, row)
 
