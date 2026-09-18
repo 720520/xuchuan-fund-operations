@@ -9,6 +9,7 @@ from sqlalchemy import or_, select
 from .config import Settings
 from .calendar_refresh import refresh_official_sources
 from .db import connect, now
+from .exceptions import resolve_issue
 from .mail_classification import classify_pending_mail
 from .mail_sync import sync_mailbox
 from .models import Document, DocumentMaterial, Mailbox, MailItem, ParseJob
@@ -115,7 +116,6 @@ def run_once(factory, settings, mail=False):
                     )
             else:
                 from .models import ExceptionTask
-                from .security import audit
 
                 with factory.begin() as db:
                     issue = db.scalar(
@@ -124,18 +124,11 @@ def run_once(factory, settings, mail=False):
                         )
                     )
                     if issue and issue.status != "resolved":
-                        issue.status, issue.resolution, issue.updated_at = (
-                            "resolved",
-                            {"via": "mail_sync_recovered"},
-                            now(),
-                        )
-                        issue.revision += 1
-                        audit(
+                        resolve_issue(
                             db,
-                            None,
-                            issue.manager_id,
-                            "exception.mail_recovered",
-                            issue.id,
+                            issue,
+                            {"via": "mail_sync_recovered"},
+                            audit_action="exception.mail_recovered",
                         )
     # Older archives may predate mail routing. Classify them before any queued
     # attachment can be mistaken for a NAV candidate.

@@ -12,6 +12,7 @@ from openpyxl import load_workbook
 from sqlalchemy import delete, or_, select, update
 
 from .db import now
+from .exceptions import open_issue, resolve_issue
 from .models import (
     Document,
     DocumentMaterial,
@@ -30,7 +31,6 @@ from .models import (
     NavRecord,
     ParseJob,
     Product,
-    ReceiptExpectation,
     ShareClass,
     ValidationRule,
 )
@@ -513,40 +513,9 @@ def task(
     share_id=None,
     valuation_date=None,
 ):
-    current = db.scalar(
-        select(ExceptionTask)
-        .where(
-            ExceptionTask.manager_id == manager_id, ExceptionTask.dedup_key == dedup_key
-        )
-        .with_for_update()
+    return open_issue(
+        db, manager_id, kind, dedup_key, payload, product_id, share_id, valuation_date
     )
-    if current:
-        if current.status == "resolved":
-            # New evidence reopens the same issue, preserving prior resolution in audit.
-            audit(
-                db,
-                None,
-                manager_id,
-                "exception.reopened",
-                current.id,
-                {"previous_resolution": current.resolution},
-            )
-            current.status, current.assignee_id, current.resolution = "open", None, None
-        current.payload = {**current.payload, **payload}
-        current.updated_at, current.revision = now(), current.revision + 1
-        return current
-    current = ExceptionTask(
-        manager_id=manager_id,
-        kind=kind,
-        dedup_key=dedup_key,
-        payload=payload,
-        product_id=product_id,
-        share_id=share_id,
-        valuation_date=valuation_date,
-    )
-    db.add(current)
-    db.flush()
-    return current
 
 
 def reconcile_pending_investor_share_events(db, limit=200):
@@ -734,24 +703,11 @@ def change_product_lifecycle(
     product.lifecycle_updated_at = now()
     product.lifecycle_updated_by = actor.id
     if status in {"liquidated", "archived"}:
-        db.execute(update(ReceiptExpectation).where(ReceiptExpectation.product_id == product.id).values(cancelled=True))
+        from .receipts import disable_product_receipts
+
+        disable_product_receipts(db, product.id, status=status, reason=reason)
         product.expected = False
         product.frequency = "off"
-        for issue in db.scalars(
-            select(ExceptionTask).where(
-                ExceptionTask.product_id == product.id,
-                ExceptionTask.kind == "missing",
-                ExceptionTask.status != "resolved",
-            )
-        ):
-            issue.status = "resolved"
-            issue.updated_at = now()
-            issue.revision += 1
-            issue.resolution = {
-                "via": "product_lifecycle_changed",
-                "status": status,
-                "reason": reason,
-            }
     audit(
         db,
         actor,
@@ -957,29 +913,6 @@ def add_nav(
     )
     from .receipts import nav_received
     nav_received(db, nav, actor)
-    # Receipt resolves missing only; validation/conflict tasks remain independent.
-    missing = db.scalar(
-        select(ExceptionTask).where(
-            ExceptionTask.manager_id == manager_id,
-            ExceptionTask.dedup_key == f"missing:{share.id}:{nav.valuation_date}",
-            ExceptionTask.status != "resolved",
-        )
-    )
-    if missing:
-        missing.status, missing.resolution, missing.updated_at = (
-            "resolved",
-            {"via": "data_received", "record_id": nav.id},
-            now(),
-        )
-        missing.revision += 1
-        audit(
-            db,
-            actor,
-            manager_id,
-            "exception.receipt_resolved",
-            missing.id,
-            missing.resolution,
-        )
     return nav
 
 
@@ -1238,19 +1171,12 @@ def process_document(db, settings, document, actor=None):
             )
         )
         if old and old.status != "resolved":
-            old.status, old.resolution, old.updated_at = (
-                "resolved",
-                {"via": "reparse", "record_ids": imported},
-                now(),
-            )
-            old.revision += 1
-            audit(
+            resolve_issue(
                 db,
-                actor,
-                document.manager_id,
-                "exception.parse_resolved",
-                old.id,
-                old.resolution,
+                old,
+                {"via": "reparse", "record_ids": imported},
+                actor=actor,
+                audit_action="exception.parse_resolved",
             )
     audit(
         db,
@@ -1282,22 +1208,12 @@ def select_effective(db, user, issue, record_id, reversal, reason, revision):
     db.scalar(
         select(ShareClass).where(ShareClass.id == record.share_id).with_for_update()
     )
-    changed = db.execute(
-        update(ExceptionTask)
-        .where(
-            ExceptionTask.id == issue.id,
-            ExceptionTask.revision == revision,
-            ExceptionTask.status != "resolved",
-        )
-        .values(
-            status="resolved",
-            updated_at=now(),
-            revision=revision + 1,
-            resolution={"record_id": record.id, "reversal": reversal, "reason": reason},
-        )
-    ).rowcount
-    if not changed:
-        raise HTTPException(409, "待办已更新，请刷新后处理")
+    resolve_issue(
+        db,
+        issue,
+        {"record_id": record.id, "reversal": reversal, "reason": reason},
+        expected_revision=revision,
+    )
     effective = db.get(EffectiveNav, (record.share_id, record.valuation_date))
     old_id = effective.record_id if effective else None
     if not effective:

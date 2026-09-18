@@ -31,6 +31,7 @@ from .config import Settings
 from .calendar_refresh import read_status as calendar_refresh_status
 from .db import connect, now, uid
 from .document_preview import render_document_preview
+from .exceptions import lock_issue as lock_exception, resolve_issue
 from .mail_classification import (
     apply_manual_classification,
     full_message_text,
@@ -762,22 +763,17 @@ def create_app(settings=None):
         for issue in issues:
             if issue.payload.get("share_event_id") != event.id:
                 continue
-            issue.status = "resolved"
-            issue.updated_at = now()
-            issue.revision += 1
-            issue.resolution = {
-                "via": "investor_share_status",
-                "share_event_id": event.id,
-                "status": event.status,
-                "reason": reason,
-            }
-            audit(
+            resolve_issue(
                 session,
-                actor,
-                issue.manager_id,
-                "exception.investor_share_resolved",
-                issue.id,
-                issue.resolution,
+                issue,
+                {
+                    "via": "investor_share_status",
+                    "share_event_id": event.id,
+                    "status": event.status,
+                    "reason": reason,
+                },
+                actor=actor,
+                audit_action="exception.investor_share_resolved",
             )
 
     def update_snapshot_review_tasks(session, snapshot, actor, difference):
@@ -793,21 +789,16 @@ def create_app(settings=None):
                 or issue.payload.get("share_id") != snapshot.share_id
             ):
                 continue
-            issue.status = "resolved"
-            issue.updated_at = now()
-            issue.revision += 1
-            issue.resolution = {
-                "via": "new_position_snapshot",
-                "snapshot_id": snapshot.id,
-                "as_of_date": snapshot.as_of_date,
-            }
-            audit(
+            resolve_issue(
                 session,
-                actor,
-                issue.manager_id,
-                "exception.investor_share_snapshot_superseded",
-                issue.id,
-                issue.resolution,
+                issue,
+                {
+                    "via": "new_position_snapshot",
+                    "snapshot_id": snapshot.id,
+                    "as_of_date": snapshot.as_of_date,
+                },
+                actor=actor,
+                audit_action="exception.investor_share_snapshot_superseded",
             )
         if difference is None or difference == 0:
             return None
@@ -909,24 +900,19 @@ def create_app(settings=None):
             ):
                 continue
             if linked_issue.id == primary_issue_id or related:
-                linked_issue.status = "resolved"
-                linked_issue.updated_at = now()
-                linked_issue.revision += 1
-                linked_issue.resolution = {
-                    "via": "mail_disposition",
-                    "disposition": disposition,
-                    "reason": reason,
-                    "mail_item_id": mail_item.id,
-                    "actor_id": actor.id,
-                    "at": now(),
-                }
-                audit(
+                resolve_issue(
                     session,
-                    actor,
-                    linked_issue.manager_id,
-                    "exception.mail_disposition_resolved",
-                    linked_issue.id,
-                    linked_issue.resolution,
+                    linked_issue,
+                    {
+                        "via": "mail_disposition",
+                        "disposition": disposition,
+                        "reason": reason,
+                        "mail_item_id": mail_item.id,
+                        "actor_id": actor.id,
+                        "at": now(),
+                    },
+                    actor=actor,
+                    audit_action="exception.mail_disposition_resolved",
                 )
                 resolved += 1
         return resolved
@@ -3600,15 +3586,7 @@ def create_app(settings=None):
         issue = get_issue(session, actor, issue_id)
         if issue.kind not in {"parse", "validation"} or issue.status == "resolved":
             raise HTTPException(409, "该待办已解决或不支持人工补齐")
-        changed = session.execute(
-            update(ExceptionTask)
-            .where(
-                ExceptionTask.id == issue.id, ExceptionTask.revision == data.revision
-            )
-            .values(revision=data.revision + 1)
-        ).rowcount
-        if not changed:
-            raise HTTPException(409, "待办已更新")
+        issue = lock_exception(session, issue.id, data.revision)
         doc = (
             session.get(Document, issue.payload.get("document_id"))
             if issue.kind == "parse"
@@ -3633,28 +3611,23 @@ def create_app(settings=None):
             if r.validation:
                 raise HTTPException(422, "补录内容仍有校验错误，未保存")
             records.append(r.id)
-        issue.status, issue.resolution, issue.updated_at = (
-            "resolved",
-            {
+        resolution = {
                 "via": "manual_completion",
                 "record_ids": records,
                 "reason": data.reason,
                 "complete_material": True,
-            },
-            now(),
-        )
+            }
         if doc:
             job = session.scalar(select(ParseJob).where(ParseJob.document_id == doc.id))
             if job:
                 job.status, job.updated_at = "manual_completed", now()
                 job.result = {**job.result, "manual_record_ids": records}
-        audit(
+        resolve_issue(
             session,
-            actor,
-            issue.manager_id,
-            "exception.manual_completed",
-            issue.id,
-            issue.resolution,
+            issue,
+            resolution,
+            actor=actor,
+            audit_action="exception.manual_completed",
         )
         return {"ok": True, "record_ids": records}
 

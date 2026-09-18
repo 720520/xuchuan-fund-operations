@@ -8,10 +8,10 @@ from email.parser import BytesParser
 from sqlalchemy import select
 
 from .db import now
+from .exceptions import resolve_issue
 from .mail_classification import ensure_mail_item
 from .mailbox_security import open_imap, selectable_folders, stored_config
 from .models import Document, ExceptionTask, Mailbox, MailReceipt
-from .security import audit
 from .services import archive, task
 
 
@@ -172,18 +172,11 @@ def sync_mailbox(factory, settings, mailbox_id, client_type=None):
                             )
                         )
                         if prior and prior.status != "resolved":
-                            prior.status, prior.updated_at, prior.revision = (
-                                "resolved",
-                                now(),
-                                prior.revision + 1,
-                            )
-                            prior.resolution = {"via": "message_import_recovered"}
-                            audit(
+                            resolve_issue(
                                 db,
-                                None,
-                                box.manager_id,
-                                "exception.mail_message_recovered",
-                                prior.id,
+                                prior,
+                                {"via": "message_import_recovered"},
+                                audit_action="exception.mail_message_recovered",
                             )
                     except Exception as exc:
                         task(
