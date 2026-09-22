@@ -2,7 +2,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from fastapi import Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from . import schemas as S
 from .db import now
@@ -313,6 +313,34 @@ def register_product_routes(
             {"before": before, "after": data.model_dump()},
         )
         return row(p)
+
+    @app.put("/api/products/{product_id}/operations")
+    def update_operations(
+        product_id: str,
+        data: S.ProductOperations,
+        actor=Depends(user),
+        session=Depends(db, scope="function"),
+    ):
+        product = session.get(Product, product_id)
+        if not product:
+            raise HTTPException(404, "产品不存在")
+        require(session, actor, product.manager_id, "admin")
+        values = data.model_dump(mode="json", exclude={"revision", "reason"})
+        if data.materials_due_at:
+            values["materials_due_at"] = data.materials_due_at.isoformat(timespec="minutes")
+        before = {key: getattr(product, key) for key in values}
+        changed = session.execute(
+            update(Product).where(Product.id == product.id,
+                                  Product.operations_revision == data.revision)
+            .values(**values, operations_revision=data.revision + 1)
+            .execution_options(synchronize_session=False)
+        )
+        if changed.rowcount != 1:
+            raise HTTPException(409, "产品信息已被更新，请刷新后重新修改")
+        session.refresh(product)
+        audit(session, actor, product.manager_id, "product.operations_updated",
+              product.id, {"before": before, "after": values, "reason": data.reason})
+        return row(product)
 
     @app.post("/api/products/{product_id}/lifecycle")
     async def update_lifecycle(

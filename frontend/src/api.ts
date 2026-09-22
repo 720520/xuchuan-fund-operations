@@ -147,6 +147,13 @@ export type Product = {
   name: string;
   currency: string;
   strategy: string;
+  custodian_name: string | null;
+  custodian_url: string | null;
+  next_open_date: string | null;
+  opening_kind: "subscription" | "redemption" | "both" | null;
+  materials_due_at: string | null;
+  opening_note: string | null;
+  operations_revision: number;
   expected: boolean;
   frequency: "daily" | "weekly" | "off";
   weekday: number;

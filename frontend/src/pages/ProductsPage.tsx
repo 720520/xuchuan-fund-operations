@@ -59,7 +59,7 @@ export function ProductsPage(props: Props) {
   );
   return (
     <>
-      <PageTitle eyebrow="YOUR FUND UNIVERSE" title="产品台账" text="每只产品、每类份额，都有清晰的归属。">
+      <PageTitle eyebrow="YOUR FUND UNIVERSE" title="台账维护" text="每只产品、每类份额，都有清晰的归属。">
         {props.canWrite && <div className="row-actions"><Button variant="outline" onClick={props.onCreateFiling}>新建产品备案</Button><Button onClick={props.onCreateProduct}><Plus />人工创建产品</Button></div>}
       </PageTitle>
 

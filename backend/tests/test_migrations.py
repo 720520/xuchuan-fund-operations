@@ -125,3 +125,27 @@ def test_postgresql_migration_reaches_material_organization(monkeypatch):
         with control.begin() as connection:
             connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         control.dispose()
+
+
+def test_product_operations_upgrade_preserves_existing_products(tmp_path, monkeypatch):
+    url = f"sqlite:///{tmp_path}/operations-upgrade.db"
+    monkeypatch.setenv("DATABASE_URL", url)
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    command.upgrade(config, "0011")
+    engine = create_engine(url)
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO groups(id,name) VALUES ('group','existing')"))
+        connection.execute(text("INSERT INTO managers(id,group_id,name) VALUES ('manager','group','existing')"))
+        connection.execute(text("""INSERT INTO products(id,manager_id,code,name,currency,strategy,
+            expected,frequency,weekday,cutoff,created_at) VALUES
+            ('product','manager','KEEP001','原有产品','CNY','原有策略',1,'daily',4,'15:00','2026-09-01')"""))
+    command.upgrade(config, "head")
+    with engine.connect() as connection:
+        item = connection.execute(text("SELECT * FROM products WHERE id='product'")).mappings().one()
+        assert item['name'] == '原有产品'
+        assert item['strategy'] == '原有策略'
+        assert item['frequency'] == 'daily'
+        assert item['custodian_url'] is None
+        assert item['next_open_date'] is None
+        assert item['operations_revision'] == 1
+    engine.dispose()

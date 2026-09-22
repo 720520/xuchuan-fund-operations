@@ -1,6 +1,7 @@
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
 import { useState } from "react";
-import { timestamp, useResource } from "./api";
+import { timestamp, useResource, type Product } from "./api";
+import { openingLabel, upcomingProducts } from "./product-overview";
 import { Button } from "./components/ui/button";
 
 type CalendarDay = {
@@ -43,8 +44,13 @@ function shiftMonth(value: string, delta: number) {
   return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
-export function OperationCalendar({ managerId, revision }: { managerId: string; revision: number }) {
+export function OperationCalendar({ managerId, revision, products = [], onProduct }: {
+  managerId: string; revision: number; products?: Product[]; onProduct?: (product: Product) => void;
+}) {
   const [month, setMonth] = useState(monthNow());
+  const [selected, setSelected] = useState(dayNow());
+  const upcoming = upcomingProducts(products, dayNow());
+  const selectedProducts = products.filter(p => p.next_open_date === selected || p.materials_due_at?.slice(0, 10) === selected);
   const state = useResource<CalendarPayload>(
     `/managers/${managerId}/calendar?month=${month}`,
     revision,
@@ -71,7 +77,7 @@ export function OperationCalendar({ managerId, revision }: { managerId: string; 
           <Button variant="ghost" size="icon" aria-label="上个月" onClick={() => setMonth(shiftMonth(month, -1))}>
             <ChevronLeft size={15} />
           </Button>
-          <button className="calendar-month" onClick={() => setMonth(monthNow())} title="回到本月">
+          <button className="calendar-month" onClick={() => { setMonth(monthNow()); setSelected(dayNow()); }} title="回到本月">
             {Number(month.slice(0, 4))}年{Number(month.slice(5))}月
           </button>
           <Button variant="ghost" size="icon" aria-label="下个月" onClick={() => setMonth(shiftMonth(month, 1))}>
@@ -89,8 +95,12 @@ export function OperationCalendar({ managerId, revision }: { managerId: string; 
           <div className="calendar-grid">
             {Array.from({ length: firstWeekday }).map((_, index) => <span key={`blank-${index}`} className="calendar-blank" />)}
             {(data?.days || []).map((day) => (
-              <article
+              <button
+                type="button"
                 key={day.date}
+                onClick={() => setSelected(day.date)}
+                aria-pressed={selected === day.date}
+                aria-label={`${day.date}${day.holiday_name ? ` ${day.holiday_name}` : ""}${products.some(p => p.next_open_date === day.date) ? " 产品开放日" : ""}`}
                 title={day.holiday_name || (day.makeup_workday ? "调休上班，证券市场休市" : day.trading_day ? "交易日" : "休市")}
                 className={[
                   "calendar-day",
@@ -101,7 +111,8 @@ export function OperationCalendar({ managerId, revision }: { managerId: string; 
               >
                 <strong>{Number(day.date.slice(-2))}</strong>
                 {day.holiday_name ? <span>{day.holiday_name}</span> : day.makeup_workday ? <span>调休</span> : null}
-              </article>
+                {products.some(p => p.next_open_date === day.date || p.materials_due_at?.slice(0, 10) === day.date) && <i className="calendar-event-dot" />}
+              </button>
             ))}
           </div>
           <div className="calendar-footer">
@@ -112,8 +123,10 @@ export function OperationCalendar({ managerId, revision }: { managerId: string; 
             </div>
             <small className={`calendar-refresh ${data?.refresh.status || "bundled"}`} title={data?.refresh.error}>{refreshText}</small>
           </div>
+          <div className="calendar-agenda" aria-live="polite"><h3>{selected} · 当日安排</h3>{selectedProducts.length ? selectedProducts.map(product => <div key={product.id}><button className="text-link" onClick={() => onProduct?.(product)}>{product.name}<ChevronRight size={13} /></button><p>{product.next_open_date === selected ? openingLabel(product.opening_kind) : "材料截止"}{product.materials_due_at && ` · 截止 ${product.materials_due_at.replace("T", " ")}`}</p>{product.opening_note && <p>{product.opening_note}</p>}</div>) : <p>暂无已登记的产品开放或材料截止事项</p>}</div>
         </div>
       )}
+      <div className="calendar-upcoming"><div><h3>近期开放日</h3><small>未来 7 天</small></div>{upcoming.length ? upcoming.map(product => <button key={product.id} onClick={() => { setMonth(product.next_open_date!.slice(0, 7)); setSelected(product.next_open_date!); }}><time>{product.next_open_date!.slice(5)}</time><span><strong>{product.name}</strong><small>{openingLabel(product.opening_kind)}</small></span><ChevronRight size={14} /></button>) : <p>{products.some(p => p.next_open_date) ? "未来 7 天暂无已登记的开放安排" : "尚未登记开放安排，可在产品详情中维护。"}</p>}</div>
     </section>
   );
 }

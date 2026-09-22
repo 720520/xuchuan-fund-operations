@@ -1,5 +1,6 @@
 import { type ReceiptPolicy } from "./receipt-settings";
-import { OperationCalendar } from "./operation-calendar";
+import { ProductOverviewPage } from "./pages/ProductOverviewPage";
+import { ProductDetailPage } from "./pages/ProductDetailPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ProductsPage } from "./pages/ProductsPage";
 import { NavPage } from "./pages/NavPage";
@@ -8,7 +9,7 @@ import { AuditPage } from "./pages/AuditPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { MailPage } from "./pages/MailPage";
 import { MailDetailView } from "./components/mail-detail-view";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Activity,
   ArrowRight,
@@ -112,8 +113,9 @@ import {
 } from "./forms";
 
 const navigation = [
-  { id: "overview", label: "工作概览", icon: LayoutDashboard },
-  { id: "products", label: "产品台账", icon: Layers3 },
+  { id: "overview", label: "运营首页", icon: LayoutDashboard },
+  { id: "product-overview", label: "产品总览", icon: Layers3 },
+  { id: "products", label: "台账维护", icon: ClipboardList },
   { id: "nav", label: "净值与估值", icon: ChartNoAxesCombined },
   { id: "mail", label: "邮件中心", icon: Mail },
   { id: "exceptions", label: "异常中心", icon: CircleAlert },
@@ -337,12 +339,11 @@ function Workspace({
     [showHiddenProducts, setShowHiddenProducts] = useState(false),
     [selectedProduct, setSelectedProduct] = useState(""),
     [selectedShare, setSelectedShare] = useState(""),
-    [overviewNavPage, setOverviewNavPage] = useState(0),
-    [overviewNavPageSize, setOverviewNavPageSize] = useState(8),
+    [detailProductId, setDetailProductId] = useState(""),
+    [detailReturnView, setDetailReturnView] = useState("overview"),
     [period, setPeriod] = useState("all");
   const [checkDate, setCheckDate] = useState("");
-  const overviewNavPanelRef = useRef<HTMLElement | null>(null);
-  const overviewSideRef = useRef<HTMLDivElement | null>(null);
+
   const manager = me.managers.find((m) => m.id === managerId),
     perm = manager?.permissions;
   const base = manager ? `/managers/${manager.id}` : null;
@@ -486,7 +487,7 @@ function Workspace({
     setMaterialSensitivity("");
     setInvestorMaterialScope("all");
     setMaterialPage(0);
-    setOverviewNavPage(0);
+    setDetailProductId("");
     setShowHiddenProducts(false);
     setFeedback("");
     setView("overview");
@@ -765,71 +766,25 @@ function Workspace({
       />
     );
   }
-  const shares = products.flatMap((product) => product.shares.map((s) => ({ ...s, product })));
-  const productsWithoutShares = products.filter((product) => !product.shares.length);
-  const overviewNavRows = products.flatMap((product) =>
-    product.shares.length
-      ? product.shares.map((share) => ({
-          id: share.id,
-          name: share.name,
-          latest: share.latest,
-          product,
-          missingShare: false,
-        }))
-      : [{
-          id: `product:${product.id}`,
-          name: "份额待建立",
-          latest: null,
-          product,
-          missingShare: true,
-        }],
-  );
-  const overviewNavPageCount = Math.max(1, Math.ceil(overviewNavRows.length / overviewNavPageSize));
-  const effectiveOverviewNavPage = Math.min(overviewNavPage, overviewNavPageCount - 1);
-  const visibleOverviewNavRows = overviewNavRows.slice(
-    effectiveOverviewNavPage * overviewNavPageSize,
-    (effectiveOverviewNavPage + 1) * overviewNavPageSize,
-  );
-  useEffect(() => {
-    if (view !== "overview" || !overviewNavRows.length) return;
-    const panel = overviewNavPanelRef.current;
-    const side = overviewSideRef.current;
-    if (!panel || !side) return;
-    let frame = 0;
-    const measure = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const rows = Array.from(
-          panel.querySelectorAll<HTMLElement>('[data-slot="table-body"] [data-slot="table-row"]'),
-        );
-        if (!rows.length) return;
-        const rowsHeight = rows.reduce(
-          (total, row) => total + row.getBoundingClientRect().height,
-          0,
-        );
-        const averageRowHeight = rowsHeight / rows.length;
-        if (!averageRowHeight) return;
-        const fixedPanelHeight = panel.getBoundingClientRect().height - rowsHeight;
-        const availableRows = Math.max(
-          4,
-          Math.floor((side.getBoundingClientRect().height - fixedPanelHeight) / averageRowHeight),
-        );
-        const nextPageSize = Math.min(overviewNavRows.length, 12, availableRows);
-        if (nextPageSize !== overviewNavPageSize) {
-          setOverviewNavPage(0);
-          setOverviewNavPageSize(nextPageSize);
-        }
-      });
-    };
-    const observer = new ResizeObserver(measure);
-    observer.observe(panel);
-    observer.observe(side);
-    measure();
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [managerId, overviewNavPageSize, overviewNavRows.length, pending.length, view]);
+  function openProduct(product: Product) {
+    setDetailProductId(product.id);
+    setDetailReturnView(view);
+    go("product-detail");
+  }
+  function openProductNav(product: Product, shareId?: string) {
+    setSelectedProduct(product.id);
+    setSelectedShare(shareId || "");
+    go("nav");
+  }
+  function openProductMaterials(product: Product) {
+    setMaterialProduct(product.id);
+    setMaterialInvestor("");
+    setMaterialPerspective("product");
+    setMaterialSection(perm?.investor_read ? "relations" : "documents");
+    setMaterialPage(0);
+    go("upload");
+  }
+  const detailProduct = displayedProducts.find(product => product.id === detailProductId);
   const allSeries = history?.series || [];
   const cutoff =
     period === "all"
@@ -892,7 +847,7 @@ function Workspace({
           {visibleNav.map((n) => (
             <button
               key={n.id}
-              className={"nav-link " + (view === n.id ? "active" : "")}
+              className={"nav-link " + (view === n.id || (view === "product-detail" && n.id === "product-overview") ? "active" : "")}
               aria-label={n.label}
               title={sidebarCollapsed ? n.label : undefined}
               onClick={() => {
@@ -911,7 +866,7 @@ function Workspace({
                 }
                 go(n.id);
               }}
-              aria-current={view === n.id ? "page" : undefined}
+              aria-current={view === n.id || (view === "product-detail" && n.id === "product-overview") ? "page" : undefined}
             >
               <n.icon size={17} />
               <span className="nav-link-label">{n.label}</span>
@@ -973,7 +928,7 @@ function Workspace({
             </button>
             <span>工作空间</span>
             <ChevronRight size={13} />
-            <strong>{navigation.find((n) => n.id === view)?.label}</strong>
+            <strong>{view === "product-detail" ? "产品详情" : navigation.find((n) => n.id === view)?.label}</strong>
           </div>
           <div className="top-actions">
             {!perm?.write && (
@@ -1015,43 +970,23 @@ function Workspace({
               <ErrorNote error={productsState.error} />
               {view === "overview" && (
                 <OverviewPage
-                  meName={me.name}
-                  managerId={managerId}
-                  revision={revision}
-                  canWrite={Boolean(perm?.write)}
-                  canArchive={Boolean(perm?.archive)}
-                  products={products}
-                  shareCount={shares.length}
-                  effectiveShareCount={shares.filter((share) => share.latest).length}
-                  productsWithoutShares={productsWithoutShares.length}
-                  archivedCount={summaryState.data?.archived ?? docs.length}
-                  pending={pending}
-                  summary={summaryState.data}
-                  effectiveCheckDate={effectiveCheckDate}
+                  managerId={managerId} revision={revision} canWrite={Boolean(perm?.write)}
+                  products={products} loading={productsState.loading} tasks={tasks}
+                  summary={summaryState.data} effectiveCheckDate={effectiveCheckDate}
                   progressError={summaryState.error || receiptState.error || receiptState.data?.calendar_error || undefined}
-                  rows={visibleOverviewNavRows}
-                  totalRows={overviewNavRows.length}
-                  page={effectiveOverviewNavPage}
-                  pageSize={overviewNavPageSize}
-                  pageCount={overviewNavPageCount}
-                  navPanelRef={overviewNavPanelRef}
-                  sideRef={overviewSideRef}
                   onUpload={() => setModal({ kind: "upload" })}
                   onCreateProduct={() => setModal({ kind: "product" })}
-                  onCheckDate={setCheckDate}
-                  onGoNav={() => go("nav")}
-                  onSelectNav={(row) => {
-                    setSelectedProduct(row.product.id);
-                    setSelectedShare(row.missingShare ? "" : row.id);
-                    go("nav");
-                  }}
-                  onPage={setOverviewNavPage}
-                  onOpenTask={(task) => {
-                    go("exceptions");
-                    setModal({ kind: "task", task });
-                  }}
+                  onCheckDate={setCheckDate} onProducts={() => go("product-overview")}
+                  onSelectProduct={openProduct} onTasks={() => go("exceptions")}
+                  onOpenTask={task => setModal({ kind: "task", task })}
                 />
               )}
+              {view === "product-overview" && <ProductOverviewPage products={products} loading={productsState.loading} onSelect={openProduct} onMaintain={() => go("products")} />}
+              {view === "product-detail" && (detailProduct ? <ProductDetailPage key={detailProduct.id}
+                product={detailProduct} managerName={manager.name} isAdmin={Boolean(perm?.admin)} canArchive={Boolean(perm?.archive)}
+                audits={auditState.data || []} onBack={() => go(detailReturnView)} onSaved={refresh}
+                onNav={openProductNav} onMaterials={openProductMaterials}
+              /> : <Empty title={productsState.loading ? "正在读取产品…" : "产品不在当前可查看范围"} text="请返回产品总览刷新查看。"><Button onClick={() => go("product-overview")}>返回产品总览</Button></Empty>)}
               {view === "products" && (
                 <ProductsPage
                   canWrite={Boolean(perm?.write)}
@@ -1069,11 +1004,7 @@ function Workspace({
                   onCreateProduct={() => setModal({ kind: "product" })}
                   onConfirmCandidate={(candidate, documentId) => setModal({ kind: "product", candidate, documentId })}
                   onCompleteFiling={(id) => void action(() => post(`/product-filings/${id}/complete`))}
-                  onViewNav={(product) => {
-                    setSelectedProduct(product.id);
-                    setSelectedShare("");
-                    go("nav");
-                  }}
+                  onViewNav={openProduct}
                   onViewMaterials={(product) => {
                     setMaterialProduct(product.id);
                     setMaterialInvestor("");

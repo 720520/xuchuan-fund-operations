@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import date, datetime
+from urllib.parse import urlsplit
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -36,6 +37,46 @@ class Schedule(Strict):
     frequency: Literal["daily", "weekly", "off"]
     weekday: int = Field(default=4, ge=0, le=6)
     cutoff: str = Field(default="15:00", pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
+class ProductOperations(Strict):
+    revision: int = Field(ge=1)
+    custodian_name: str | None = Field(default=None, max_length=100)
+    custodian_url: str | None = Field(default=None, max_length=1000)
+    next_open_date: date | None = None
+    opening_kind: Literal["subscription", "redemption", "both"] | None = None
+    materials_due_at: datetime | None = None
+    opening_note: str | None = Field(default=None, max_length=2000)
+    reason: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("custodian_name", "custodian_url", "opening_note", mode="before")
+    @classmethod
+    def empty_as_null(cls, value):
+        return value.strip() or None if isinstance(value, str) else value
+
+    @field_validator("custodian_url")
+    @classmethod
+    def safe_platform_url(cls, value):
+        if value is not None:
+            parsed = urlsplit(value)
+            if (parsed.scheme != "https" or not parsed.hostname
+                    or parsed.username or parsed.password
+                    or any(c.isspace() for c in value) or "\\" in value):
+                raise ValueError("托管平台地址必须为不含账号密码的 HTTPS 地址")
+        return value
+
+    @model_validator(mode="after")
+    def consistent_schedule(self):
+        if self.custodian_url and not self.custodian_name:
+            raise ValueError("请填写托管平台名称")
+        if bool(self.next_open_date) != bool(self.opening_kind):
+            raise ValueError("开放日期与开放类型需同时填写或清空")
+        if self.materials_due_at:
+            if self.materials_due_at.tzinfo is not None:
+                raise ValueError("材料截止时间请使用北京时间，不带时区偏移")
+            if not self.next_open_date or self.materials_due_at.date() > self.next_open_date:
+                raise ValueError("材料截止时间不能晚于开放日期")
+        return self
 
 
 class ShareCreate(Strict):

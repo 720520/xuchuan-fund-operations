@@ -4,6 +4,7 @@ import App from "./App";
 import "./styles.css";
 import "./workspace.css";
 import "./live.css";
+import "./product-workspace.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
