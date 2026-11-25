@@ -9,8 +9,12 @@ export function productTotal(product: Pick<Product, "shares">) {
   return totals.length === 1 ? totals[0] : null;
 }
 
-export const openingLabel = (kind: Product["opening_kind"]) =>
-  kind === "both" ? "申购 / 赎回开放" : kind === "subscription" ? "申购开放" : kind === "redemption" ? "赎回开放" : "待配置";
+export function productTotalShares(product: Pick<Product, "shares">) {
+  const latest = productTotal(product)?.latest;
+  const basis = latest?.total_shares_basis;
+  return basis?.valuation_date === latest?.valuation_date && basis
+    ? basis.value : latest?.total_shares ?? null;
+}
 
 export function platformUrl(value: string | null | undefined) {
   if (!value) return null;
@@ -22,12 +26,4 @@ export function platformUrl(value: string | null | undefined) {
 
 export function shanghaiDay() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-}
-
-export function upcomingProducts(products: Product[], day: string, days = 7) {
-  const until = new Date(`${day}T00:00:00Z`);
-  until.setUTCDate(until.getUTCDate() + days);
-  const end = until.toISOString().slice(0, 10);
-  return products.filter(p => p.next_open_date && p.next_open_date >= day && p.next_open_date < end)
-    .sort((a, b) => a.next_open_date!.localeCompare(b.next_open_date!) || a.name.localeCompare(b.name));
 }

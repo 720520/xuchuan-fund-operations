@@ -1,3 +1,4 @@
+import { NavSources } from "../components/nav-sources";
 import { Download, FileText, Plus } from "lucide-react";
 import {
   Area,
@@ -70,7 +71,7 @@ export function NavPage({
       <PageTitle
         eyebrow="EVERY NUMBER, TRACEABLE"
         title="净值与估值"
-        text="以有效版本呈现历史，所有原始版本保持不变。"
+        text="查看已确认净值与原始记录。需要核对的材料可从工作台进入处理。"
       >
         {canDownload && (
           <Button variant="outline" onClick={onExport} disabled={!products.length}>
@@ -79,7 +80,7 @@ export function NavPage({
           </Button>
         )}
         {canWrite && (
-          <Button onClick={onManual} disabled={!products.length}>
+          <Button variant="ghost" onClick={onManual} disabled={!products.length}>
             <Plus />
             人工补录
           </Button>
@@ -285,15 +286,7 @@ export function NavPage({
                       />
                     </TableCell>
                     <TableCell>
-                      {row.document_id && canDownloadAllProducts ? (
-                        <a className="text-link" href={`/api/documents/${row.document_id}/download`}>
-                          下载原件
-                        </a>
-                      ) : row.document_id ? (
-                        "已归档"
-                      ) : (
-                        "人工录入"
-                      )}
+                      <NavSources key={row.id} recordId={row.id} canDownload={canDownloadAllProducts} />
                     </TableCell>
                   </TableRow>
                 ))}
@@ -303,7 +296,7 @@ export function NavPage({
           <div className="callout">
             <FileText size={18} />
             <p>
-              完整持仓明细、分红及收益口径需用真实托管估值表完成适配；当前不会将空值当作零，也不把单位净值变化冒充投资者实际收益。
+              已适配的四级估值表可在“产品详情 → 估值明细”查看资金、持仓与日间变化。未披露数据保留为空，单位净值变化不等同投资者实际收益。
             </p>
           </div>
         </>

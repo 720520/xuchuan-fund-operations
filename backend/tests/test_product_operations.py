@@ -55,6 +55,28 @@ def test_operations_require_same_manager_admin(env):
     assert client.put(f"/api/products/{p['id']}/operations", json=operations()).status_code == 200
 
 
+def test_custody_only_edit_preserves_retired_schedule_fields(env):
+    app, client, ids = env
+    login(client, "admin")
+    p = product(client, ids["a"])
+    endpoint = f"/api/products/{p['id']}/operations"
+    saved = client.put(endpoint, json=operations()).json()
+    result = client.put(endpoint, json={
+        "revision": saved["operations_revision"],
+        "custodian_name": "更新后的托管平台", "custodian_url": "https://custody.example.com/new",
+        "reason": "更新托管平台",
+    })
+    assert result.status_code == 200, result.text
+    assert result.json()["custodian_name"] == "更新后的托管平台"
+    for field in ("next_open_date", "opening_kind", "materials_due_at", "opening_note"):
+        assert result.json()[field] == saved[field]
+    with app.state.factory() as db:
+        event = db.scalars(select(AuditEvent).where(
+            AuditEvent.action == "product.operations_updated",
+        ).order_by(AuditEvent.created_at.desc())).first()
+        assert set(event.details["after"]) == {"custodian_name", "custodian_url"}
+
+
 def test_operations_validate_portal_schedule_and_reason(env):
     _, client, ids = env
     login(client)

@@ -1,0 +1,30 @@
+{
+  "manifest_sha256": "9ce2678c64f61d9da2c566bd008c06ce5d9ca7dfbfa5cd7504d98826ff497071",
+  "results": [
+    {
+      "date": "2026-11-09",
+      "status": "recorded",
+      "record_ids": [
+        "4cfb55f1-c940-4555-ab41-9ce5f799a02f"
+      ]
+    },
+    {
+      "date": "2026-11-10",
+      "status": "recorded",
+      "record_ids": [
+        "7a766257-4715-44bb-9ce4-52cc496b5320"
+      ]
+    },
+    {
+      "date": "2026-11-11",
+      "status": "recorded",
+      "record_ids": [
+        "92efb3e1-1be4-4297-baa2-e1677ba24764"
+      ]
+    },
+    {
+      "date": "2026-11-12",
+      "status": "skipped"
+    }
+  ]
+}

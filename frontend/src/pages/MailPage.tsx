@@ -3,6 +3,7 @@ import { Upload } from "lucide-react";
 
 import { type MailItem, type Mailbox } from "../api";
 import { MailWorkspace } from "../mail-workspace";
+import { MailRoutingPanel } from "../components/mail-routing-panel";
 import { ErrorNote, PageTitle } from "../components/workspace-primitives";
 import { Button } from "../components/ui/button";
 
@@ -22,6 +23,8 @@ type MailPageProps = {
   onClassify: (item: MailItem) => void;
   onShareEvent: (item: MailItem) => void;
   onPositionSnapshot: (item: MailItem) => void;
+  onChanged: () => void;
+  onOpenMail: (mailItemId: string) => void;
 };
 
 export function MailPage({
@@ -40,13 +43,15 @@ export function MailPage({
   onClassify,
   onShareEvent,
   onPositionSnapshot,
+  onChanged,
+  onOpenMail,
 }: MailPageProps) {
   return (
     <>
       <PageTitle
         eyebrow="THE ORIGINAL, ALWAYS"
         title="邮件中心"
-        text="默认聚焦需要处理的业务邮件；自动处理的数据邮件仍可通过搜索或全部邮件查找。"
+        text="邮件与附件统一留存。分类直接保存，需要跟进时再添加待办。"
       >
         {canWrite && (
           <Button onClick={onUpload}>
@@ -70,7 +75,15 @@ export function MailPage({
         onClassify={onClassify}
         onShareEvent={onShareEvent}
         onPositionSnapshot={onPositionSnapshot}
+        onChanged={onChanged}
       />
+      {canManageShares && <MailRoutingPanel key={managerId}
+        base={base}
+        revision={revision}
+        canWrite={canManageShares}
+        onChanged={onChanged}
+        onOpenMail={onOpenMail}
+      />}
     </>
   );
 }

@@ -121,6 +121,15 @@ export type ProductFiling = {
 };
 export type Manager = { id: string; name: string; group_id: string; permissions: Permission };
 export type Me = { id: string; name: string; email: string; managers: Manager[] };
+export type TotalSharesBasis = {
+  value: string;
+  valuation_date: string;
+  source: string;
+  label: string;
+  document_id: string | null;
+  filename: string | null;
+  location: string;
+};
 export type Nav = {
   id: string;
   product_id: string;
@@ -130,6 +139,7 @@ export type Nav = {
   accumulated_nav: string | null;
   net_assets: string | null;
   total_shares: string | null;
+  total_shares_basis?: TotalSharesBasis | null;
   source: string;
   received_at: string;
   document_id: string | null;
@@ -149,10 +159,6 @@ export type Product = {
   strategy: string;
   custodian_name: string | null;
   custodian_url: string | null;
-  next_open_date: string | null;
-  opening_kind: "subscription" | "redemption" | "both" | null;
-  materials_due_at: string | null;
-  opening_note: string | null;
   operations_revision: number;
   expected: boolean;
   frequency: "daily" | "weekly" | "off";
@@ -164,6 +170,148 @@ export type Product = {
   lifecycle_updated_at: string | null;
   lifecycle_updated_by: string | null;
   shares: Share[];
+};
+export type CustodianInstitution = {
+  id: string;
+  manager_id: string;
+  name: string;
+  code: string;
+  contact_name: string | null;
+  contact_email: string | null;
+  contact_phone: string | null;
+  notes: string;
+  active: boolean;
+  revision: number;
+};
+export type AccountOpeningTemplateItem = {
+  id: string;
+  item_key: string;
+  label: string;
+  required: boolean;
+  material_category: string | null;
+  material_type: string | null;
+  scope_type: "manager" | "product" | "investor" | "account";
+  minimum_valid_days: number;
+  allowed_extensions: string[];
+  copies: number;
+  output_filename: string;
+  directory_path: string;
+  sort_order: number;
+  notes: string;
+};
+export type AccountOpeningTemplate = {
+  id: string;
+  manager_id: string;
+  custodian_id: string;
+  account_type: string;
+  name: string;
+  version_no: number;
+  status: "active" | "retired";
+  effective_from: string;
+  items: AccountOpeningTemplateItem[];
+};
+export type AccountOpeningBatchItem = {
+  id: string;
+  item_snapshot: AccountOpeningTemplateItem;
+  suggested_version_id: string | null;
+  selected_version_id: string | null;
+  quality_status: "ready" | "needs_confirmation" | "missing" | "expired";
+  decision_status: "suggested" | "accepted" | "replaced" | "missing" | "expired";
+  decision_note: string;
+  label: string;
+  required: boolean;
+  scope_type: "manager" | "product" | "investor" | "account";
+  material_type: string | null;
+  version: null | {
+    id: string;
+    version_no: number;
+    document_id: string;
+    filename: string;
+    canonical_name: string;
+    verification_status: string;
+    valid_until: string | null;
+    sha256: string;
+  };
+};
+export type AccountOpeningBatch = {
+  id: string;
+  manager_id: string;
+  product_id: string;
+  custodian_id: string;
+  template_id: string;
+  investor_id: string | null;
+  account_id: string | null;
+  account_type: string;
+  status: "draft" | "submitted" | "supplement_required" | "supplement_submitted" | "completed" | "rejected";
+  revision: number;
+  created_at: string;
+  product: { id: string; code: string; name: string };
+  custodian: { id: string; code: string; name: string };
+  items: AccountOpeningBatchItem[];
+  groups: Record<"ready" | "needs_confirmation" | "missing" | "expired", string[]>;
+  packages: Array<{
+    id: string;
+    round_no: number;
+    package_kind: "initial" | "supplement";
+    sha256: string;
+    size: number;
+    created_at: string;
+    download_url: string;
+  }>;
+  feedback: Array<{
+    id: string;
+    round_no: number;
+    feedback_type: "accepted" | "supplement_required" | "rejected" | "note";
+    content: string;
+    requested_item_ids: string[];
+    created_at: string;
+  }>;
+};
+export type FixedOpeningRule = {
+  mode: "none" | "weekly" | "monthly" | "quarterly" | "monthly_nth_weekday" | "quarterly_first_n_trading_days" | "manual";
+  day?: number | null; month_end?: boolean; short_month_policy?: "month_end" | "skip";
+  calendar_basis?: "trading_day" | "workday"; archive_only?: boolean;
+  weekdays: number[];
+  nth: number | null;
+  quarter_month: number | null;
+  business_days: number | null;
+  holiday_policy: "postpone" | "skip";
+  same_week_only: boolean;
+  cutoff: string;
+};
+export type ProductOperationRule = {
+  id: string; product_id: string; version_no: number; status: "active" | "superseded";
+  effective_from: string; effective_to: string | null; share_class_ids: string[];
+  custodian_name: string | null; registrar_name: string | null; administrator_name: string | null;
+  closed_ended: boolean; closed_period_end: string | null;
+  subscription_rule: FixedOpeningRule; redemption_rule: FixedOpeningRule;
+  subscription_confirm_offset: number; subscription_confirm_basis: "calendar_day" | "trading_day";
+  redemption_confirm_offset: number; redemption_confirm_basis: "calendar_day" | "trading_day";
+  redemption_payment_offset: number; redemption_payment_basis: "calendar_day" | "trading_day";
+  nav_frequency: "daily" | "weekly" | "monthly" | "off";
+  disclosure_frequency: "monthly" | "quarterly" | "semiannual" | "annual" | "event_driven";
+  disclosure_months: number[]; disclosure_day: number | null; term_end: string | null;
+  source_document_id: string | null; source_filename: string | null; source_page: string | null;
+  source_note: string; confirmed_at: string;
+};
+export type ProductOperationException = {
+  id: string; event_date: string; business_type: "subscription" | "redemption" | "both";
+  action: "open" | "close"; cutoff: string | null; note: string;
+  source_document_id: string | null; status: "active" | "cancelled"; revision: number; created_at: string;
+};
+export type ProductOperationRulePayload = { versions: ProductOperationRule[]; exceptions: ProductOperationException[] };
+export type OperationWorkItem = {
+  id: string; source?: string; product_id: string | null; product_name?: string | null; product_code?: string | null;
+  rule_version_id?: string | null; rule_version_no?: number | null; kind?: string; business_date?: string | null;
+  due_at?: string | null; title: string; subtitle?: string; status?: string; waiting_on?: string | null;
+  uncertain?: boolean; uncertainty_reason?: string; target_type: string; target_id: string | null;
+  revision?: number;
+};
+export type OperationsWorkbench = {
+  as_of: string;
+  counts: Record<"today" | "next_7_days" | "waiting_external" | "missing_materials" | "overdue" | "pending_mail" | "batchable", number>;
+  truncated: Record<"today" | "next_7_days" | "waiting_external" | "missing_materials" | "overdue" | "pending_mail" | "batchable", boolean>;
+  groups: Record<"today" | "next_7_days" | "waiting_external" | "missing_materials" | "overdue" | "pending_mail" | "batchable", OperationWorkItem[]>;
 };
 export type History = {
   effective: Nav[];
@@ -177,8 +325,20 @@ export type Candidate = {
   share_class?: string;
   valuation_date?: string;
   unit_nav?: string;
+  source_basis?: string;
+  currency?: string;
 };
+export type ProductCandidateGroup = {
+  key: string;
+  document: Pick<Doc, "id" | "filename" | "source">;
+  candidate: Candidate;
+  source_count: number;
+  name_variants: string[];
+  matching_products: { id: string; code: string; name: string }[];
+};
+export type ProductCandidateResult = { id: string; parse_status: string; requeued_documents: number };
 export type Doc = {
+  uploader_name?: string | null;
   id: string;
   product_id: string | null;
   filename: string;
@@ -187,7 +347,8 @@ export type Doc = {
   source: string;
   received_at: string;
   parent_id: string | null;
-  metadata_json: { subject?: string; from?: string; material_category?: string };
+  metadata_json: { subject?: string; from?: string; material_category?: string; archive_document_id?: string; archive_member_path?: string };
+  extraction?: ArchiveExtraction | null;
   category?: string | null;
   material_type?: string | null;
   title?: string | null;
@@ -199,6 +360,26 @@ export type Doc = {
   material_status?: "pending" | "organized";
   organization_source?: "manual" | "automatic" | "system_parse" | null;
   material_revision?: number;
+  logical_material_id?: string;
+  canonical_name?: string;
+  logical_revision?: number;
+  material_version_id?: string;
+  version_no?: number;
+  version_revision?: number;
+  version_count?: number;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  verification_status?: "pending_verification" | "valid" | "expired" | "disabled";
+  stored_verification_status?: "pending_verification" | "valid" | "expired" | "disabled";
+  verified_by?: string | null;
+  verified_at?: string | null;
+  source_type?: string;
+  supersedes_version_id?: string | null;
+  manager_scope?: boolean;
+  logical_product_ids?: string[];
+  logical_investor_ids?: string[];
+  account_ids?: string[];
+  business_ids?: string[];
   organized_at?: string | null;
   organized_by?: string | null;
   products?: { id: string; name: string }[];
@@ -217,6 +398,33 @@ export type Doc = {
     };
   };
 };
+export type LogicalMaterialDetail = {
+  id: string;
+  manager_id: string;
+  canonical_name: string;
+  material_type: string | null;
+  sensitivity: "standard" | "investor_sensitive";
+  revision: number;
+  scopes: { id: string; scope_type: "manager" | "product" | "investor" | "account" | "business"; scope_id: string }[];
+  versions: {
+    id: string;
+    version_no: number;
+    document_id: string;
+    filename: string;
+    sha256: string;
+    size: number;
+    received_at: string;
+    source_type: string;
+    supersedes_version_id: string | null;
+    valid_from: string | null;
+    valid_until: string | null;
+    verification_status: "pending_verification" | "valid" | "expired" | "disabled";
+    stored_verification_status: "pending_verification" | "valid" | "expired" | "disabled";
+    verified_by: string | null;
+    verified_at: string | null;
+    revision: number;
+  }[];
+};
 export type DocPage = {
   items: Doc[];
   total: number;
@@ -229,6 +437,61 @@ export type DocPage = {
     attention: number;
     work: number;
   };
+};
+export type MaterialBasket = {
+  basket_id: string | null;
+  revision: number;
+  items: {
+    id: string;
+    version_id: string;
+    logical_material_id: string;
+    document_id: string | null;
+    canonical_name: string;
+    filename: string | null;
+    output_filename: string | null;
+    version_no: number;
+    sha256: string | null;
+    size: number | null;
+    verification_status: "pending_verification" | "valid" | "expired" | "disabled" | null;
+    valid_until: string | null;
+    added_at: string;
+    accessible: boolean;
+  }[];
+  issues: {
+    level: "error" | "warning";
+    code: string;
+    item_id: string;
+    message: string;
+    duplicate_of_item_id?: string;
+  }[];
+  can_export: boolean;
+  requires_confirmation: boolean;
+};
+export type MaterialExportResult = {
+  id: string;
+  created_at: string;
+  item_count: number;
+  size: number;
+  sha256: string;
+  download_url: string;
+};
+export type MaterialExportSummary = {
+  id: string;
+  created_at: string;
+  item_count: number;
+  size: number;
+  sha256: string;
+};
+export type MaterialBulkResult = {
+  batch_id: string;
+  summary: Record<"created" | "duplicate_reused" | "conflict" | "failed", number>;
+  results: {
+    filename: string;
+    status: "created" | "duplicate_reused" | "conflict" | "failed";
+    message: string;
+    document_id?: string;
+    version_id?: string;
+  }[];
 };
 export type MaterialWorkspaceSummary = {
   products: {
@@ -353,6 +616,13 @@ export type InvestorShareLedger = {
     difference: string | null;
     current_units: string | null;
     current_as_of_date: string | null;
+    reviewed_exit?: {
+      change_id: string;
+      confirmation_date: string;
+      document_ids: string[];
+      mail_item_ids: string[];
+      matter_ids: string[];
+    } | null;
     current_source:
       | "snapshot"
       | "event_balance"
@@ -371,6 +641,84 @@ export type InvestorShareLedger = {
     source_mail_item_id: string | null;
     source_document_id: string | null;
     notes: string;
+  }[];
+};
+export type BusinessMatterWarning = {
+  code: string;
+  message: string;
+  related_ids?: string[];
+};
+export type BusinessMatter = {
+  id: string;
+  manager_id: string;
+  product_id: string;
+  product_name: string;
+  investor_id: string;
+  investor_name: string;
+  share_id: string | null;
+  share_name: string | null;
+  business_type: "subscription" | "purchase" | "redemption";
+  status: "draft" | "applied" | "accepted" | "confirmed" | "payment_pending" | "completed" | "failed" | "withdrawn";
+  work_status: "pending" | "completed" | "cancelled";
+  open_date: string | null;
+  application_date: string | null;
+  accepted_date: string | null;
+  confirmation_date: string | null;
+  payment_date: string | null;
+  requested_amount: string | null;
+  confirmed_amount: string | null;
+  confirmed_shares: string | null;
+  fee_amount: string | null;
+  external_business_ref: string | null;
+  exception_explanation: string;
+  notes: string;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  warnings: BusinessMatterWarning[];
+};
+export type BusinessMatterDetail = BusinessMatter & {
+  documents: {
+    id: string;
+    document_id: string;
+    evidence_role: "application" | "acceptance" | "confirmation" | "payment" | "refund" | "other";
+    filename: string;
+    size: number;
+    media_type: string;
+    created_at: string;
+  }[];
+  mails: {
+    id: string;
+    mail_item_id: string;
+    subject: string;
+    sender: string;
+    received_at: string;
+    created_at: string;
+  }[];
+  share_events: {
+    id: string;
+    share_event_id: string;
+    created_at: string;
+    event: InvestorShareEvent;
+  }[];
+  timeline: {
+    id: string;
+    event_type: string;
+    actor_name: string | null;
+    occurred_at: string;
+    details: Record<string, unknown>;
+  }[];
+  packages: {
+    id: string;
+    matter_revision: number;
+    filename: string;
+    sha256: string;
+    size: number;
+    item_count: number;
+    note: string;
+    created_by: string;
+    created_at: string;
+    download_url: string;
   }[];
 };
 export type ProductInvestorShareLedger = {
@@ -406,6 +754,11 @@ export type Task = {
     investor_id: string;
   }) | null;
   payload: {
+    next_action?: "register_product" | null;
+    valuation_product_id?: string;
+    extraction_job_id?: string;
+    filename?: string;
+    position_change_id?: string;
     expectation_id?: string;
     due_date?: string;
     cutoff?: string;
@@ -488,7 +841,59 @@ export type MailItem = {
     revision: number;
   };
 };
+export type MailAttachmentCandidate = {
+  id: string;
+  business_matter_id: string;
+  score: number;
+  confidence_level: "high" | "medium" | "low";
+  reasons: { code: string; message: string }[];
+  product_name: string;
+  investor_name: string;
+  business_type: "subscription" | "purchase" | "redemption";
+  external_business_ref: string | null;
+  matter_status: BusinessMatter["status"];
+  matter_revision: number;
+};
+export type MailAttachmentRoute = {
+  id: string;
+  manager_id: string;
+  mail_item_id: string;
+  document_id: string;
+  category: "subscription_redemption_confirmation" | "account_opening_feedback" | "contract" | "nav" | "ordinary_notice" | "pending";
+  category_label: string;
+  classification_source: "rule" | "manual";
+  confidence_level: "high" | "medium" | "low";
+  status: "pending" | "suggested" | "confirmed" | "dismissed";
+  duplicate_of_document_id: string | null;
+  confirmed_business_matter_id: string | null;
+  confirmed_matter_revision: number | null;
+  filename: string;
+  size: number;
+  sha256: string;
+  mail_subject: string;
+  mail_sender: string;
+  mail_created_at: string;
+  revision: number;
+  candidates: MailAttachmentCandidate[];
+  decisions: {
+    id: string;
+    decision: "confirmed" | "corrected" | "unlinked" | "classification_corrected" | "dismissed" | "reopened";
+    business_matter_id: string | null;
+    actor_id: string;
+    reason: string;
+    details: Record<string, unknown>;
+    created_at: string;
+  }[];
+};
+export type ArchiveExtraction = {
+  id: string; document_id: string; filename: string; status: "queued" | "succeeded" | "needs_review";
+  revision: number; error: string | null; attempts: number; updated_at: string; success_count: number;
+  empty_count?: number;
+  failures: { filename: string; reason: string }[];
+};
+
 export type MailDetail = {
+  extractions?: ArchiveExtraction[];
   id: string;
   document_id: string;
   subject: string;
@@ -499,6 +904,8 @@ export type MailDetail = {
   received_at: string;
   body: string;
   body_html: string | null;
+  external_image_count?: number;
+  unavailable_image_count?: number;
   category: string;
   business_date: string | null;
   sources: { mailbox: string; username: string; folder: string }[];
@@ -508,12 +915,13 @@ export type MailDetail = {
     size: number;
     media_type: string;
     sha256: string;
+    archive_document_id?: string;
   }[];
 };
 
 export const mailCategoryLabel = (s: string) =>
   ({
-    nav_valuation: "净值 / 估值",
+    nav_valuation: "净值 / 估值", virtual_nav: "虚拟净值 / 业绩报酬估算",
     futures_settlement: "期货结算",
     reconciliation_data: "对账 / 数据包",
     risk_monitoring: "风险 / 投监",
@@ -532,17 +940,24 @@ export const sourceLabel = (s: string) =>
     manual: "人工录入",
     upload: "手动上传",
     email: "托管邮件",
+    consolidated: "资料补全",
+    valuation_table: "估值表单位净值",
+    mail_attachment: "邮件附件",
+    email_attachment: "邮件附件",
     lifecycle_material: "生命周期材料",
     business_material: "业务材料",
     directory_import: "待整理目录导入",
   })[s] || s;
-export const taskLabel = (s: string) =>
+export const taskLabel = (s: string, payload?: { next_action?: string | null }) =>
+  payload?.next_action === "register_product" ? "产品待建档" :
   ({
     parse: "解析待确认",
     conflict: "净值冲突",
     validation: "校验异常",
     missing: "材料未到",
     mailbox: "邮箱连接异常",
+    archive_extraction: "附件解压待处理",
+    valuation: "估值版本待核对",
     investor_share: "投资者份额异常",
   })[s] || s;
 export const stageLabel = (s: string) =>

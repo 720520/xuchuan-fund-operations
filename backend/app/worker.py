@@ -8,44 +8,53 @@ from sqlalchemy import or_, select
 
 from .config import Settings
 from .calendar_refresh import refresh_official_sources
-from .db import connect, now
+from .db import connect, is_sqlite_busy, now
 from .exceptions import resolve_issue
 from .mail_classification import classify_pending_mail
 from .mail_sync import sync_mailbox
 from .models import Document, DocumentMaterial, Mailbox, MailItem, ParseJob
+from .processing_progress import report_phase, tracked_worker
 from .services import (
-    import_investor_position_documents,
     process_document,
     task,
 )
 
 log = logging.getLogger("xuchuan.worker")
+_reminders_refreshed = {}
+
+
+def allowed_parse_documents():
+    from .archive_extraction import package_condition
+    from .valuations import candidates as valuation_candidates
+    return select(Document.id).where(
+        ~package_condition(),
+        ~Document.id.in_(
+            select(DocumentMaterial.document_id).where(
+                DocumentMaterial.category != "nav_valuation"
+            )
+        ),
+        or_(
+            valuation_candidates(),
+            Document.metadata_json["archive_document_id"].as_string().is_not(None),
+            Document.parent_id.is_(None),
+            Document.parent_id.in_(
+                select(MailItem.document_id).where(
+                    MailItem.category.in_(["nav_valuation", "virtual_nav"])
+                )
+            ),
+        )
+    )
 
 
 def parse_one(factory, settings):
     job_id = None
     try:
         with factory.begin() as db:
-            allowed_documents = select(Document.id).where(
-                ~Document.id.in_(
-                    select(DocumentMaterial.document_id).where(
-                        DocumentMaterial.category != "nav_valuation"
-                    )
-                ),
-                or_(
-                    Document.parent_id.is_(None),
-                    Document.parent_id.in_(
-                        select(MailItem.document_id).where(
-                            MailItem.category == "nav_valuation"
-                        )
-                    ),
-                )
-            )
             job = db.scalar(
                 select(ParseJob)
                 .where(
                     ParseJob.status == "queued",
-                    ParseJob.document_id.in_(allowed_documents),
+                    ParseJob.document_id.in_(allowed_parse_documents()),
                 )
                 .order_by(ParseJob.updated_at)
                 .with_for_update(skip_locked=True)
@@ -58,6 +67,9 @@ def parse_one(factory, settings):
             process_document(db, settings, document)
         return True
     except Exception as exc:
+        if is_sqlite_busy(exc):
+            # Leave the rolled-back job queued; a database lock is not bad input.
+            raise
         # The raw archive was committed before this transaction; processing can be retried.
         log.error("Parse failed: job=%s exception=%s", job_id, type(exc).__name__)
         if job_id:
@@ -86,9 +98,11 @@ def parse_one(factory, settings):
         return bool(job_id)
 
 
+@tracked_worker
 def run_once(factory, settings, mail=False):
     parsed = 0
     if mail:
+        report_phase("mail")
         with factory() as db:
             boxes = list(
                 db.scalars(select(Mailbox.id).where(Mailbox.enabled.is_(True)))
@@ -97,6 +111,9 @@ def run_once(factory, settings, mail=False):
             try:
                 sync_mailbox(factory, settings, box_id)
             except Exception as exc:
+                if is_sqlite_busy(exc):
+                    # Do not try to write an error into the same locked database.
+                    raise
                 log.error(
                     "Mail sync failed: mailbox=%s exception=%s",
                     box_id,
@@ -130,15 +147,32 @@ def run_once(factory, settings, mail=False):
                         )
     # Older archives may predate mail routing. Classify them before any queued
     # attachment can be mistaken for a NAV candidate.
+    report_phase("classification")
     classify_pending_mail(factory, settings)
-    with factory.begin() as db:
-        import_investor_position_documents(db, settings)
+    from .archive_extraction import run_extractions
+    report_phase("extraction")
+    run_extractions(factory, settings)
+    from .valuations import run_valuation_imports
+    report_phase("valuation")
+    run_valuation_imports(factory, settings)
+    from .position_imports import run_position_imports
+    report_phase("position")
+    run_position_imports(factory, settings)
+    from .position_changes import run_position_change_checks
+    report_phase("checks")
+    run_position_change_checks(factory, settings)
+    report_phase("parse")
     for _ in range(100):
         if not parse_one(factory, settings):
             break
         parsed += 1
     from .receipts import run_receipt_checks
+    report_phase("checks")
     run_receipt_checks(factory)
+    from .operation_rules import local_today, refresh_reminder_items
+    if _reminders_refreshed.get(settings.database_url) != local_today():
+        refresh_reminder_items(factory)
+        _reminders_refreshed[settings.database_url] = local_today()
     if mail:
         refresh_official_sources(settings)
     return parsed
@@ -153,7 +187,9 @@ def main():
         help="Only explicitly enabled mailboxes will connect",
     )
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
     settings = Settings()
     _, factory = connect(settings.database_url)
     stop = threading.Event()
@@ -162,7 +198,14 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     while not stop.is_set():
         sync_due = args.mail and time.monotonic() >= next_mail
-        run_once(factory, settings, sync_due)
+        try:
+            run_once(factory, settings, sync_due)
+        except Exception as exc:
+            if args.once or not is_sqlite_busy(exc):
+                raise
+            log.warning("本机数据库暂时被占用，当前事务已回滚，10 秒后重试")
+            stop.wait(10)
+            continue
         if sync_due:
             next_mail = time.monotonic() + 60
         if args.once:

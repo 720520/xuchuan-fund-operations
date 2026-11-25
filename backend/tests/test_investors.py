@@ -565,8 +565,7 @@ def test_mail_confirmation_auto_posts_and_product_ledger_aggregates(env):
     )
     assert product_ledger.status_code == 200, product_ledger.text
     product_rows = product_ledger.json()["investors"]
-    assert product_rows[0]["investor"]["id"] == investor["id"]
-    assert product_rows[0]["ledger"]["positions"][0]["current_units"] == "120000.000000"
+    assert product_rows == []  # A confirmation alone does not add a statement investor.
 
     with app.state.factory() as db:
         action = db.scalar(
@@ -593,6 +592,9 @@ def test_mail_confirmation_auto_posts_and_product_ledger_aggregates(env):
         },
     )
     assert mismatch.status_code == 201, mismatch.text
+    product_rows = client.get(f"/api/products/{owned_product['id']}/investor-shares").json()["investors"]
+    assert product_rows[0]["investor"]["id"] == investor["id"]
+    assert product_rows[0]["ledger"]["positions"][0]["difference"] == "-1000.000000"
     tasks = client.get(f"/api/managers/{ids['a']}/tasks").json()
     difference = next(
         item
@@ -608,6 +610,51 @@ def test_mail_confirmation_auto_posts_and_product_ledger_aggregates(env):
         item["kind"] != "investor_share"
         for item in client.get(f"/api/managers/{ids['a']}/tasks").json()
     )
+
+
+def test_product_share_roster_comes_only_from_its_statement_history(env):
+    from app.models import InvestorProduct, InvestorShareEvent
+    from sqlalchemy import delete
+
+    app, client, ids = env
+    login(client)
+    own = product(client, ids['a'], 'ROSTER', shares=['A', 'B'])
+    other = product(client, ids['a'], 'OTHER', shares=['A'])
+    people = {}
+    for name in ['仅有协议', '仅有确认单', '其他产品持仓', '历史持仓', '零份额']:
+        response = client.post(f"/api/managers/{ids['a']}/investors", json=investor_payload(
+            [own['id']], display_name=name, source='material'))
+        assert response.status_code == 201, response.text
+        people[name] = response.json()['id']
+    with app.state.factory.begin() as db:
+        for name, p, day, units in [
+            ('其他产品持仓', other, '2026-11-06', 20),
+            ('历史持仓', own, '2026-11-04', 100),
+            ('历史持仓', own, '2026-11-05', 80),
+            ('零份额', own, '2026-11-06', 0),
+        ]:
+            db.add(InvestorPositionSnapshot(manager_id=ids['a'], investor_id=people[name],
+                product_id=p['id'], share_id=p['shares'][0]['id'], as_of_date=day,
+                units=units, created_by=ids['ops']))
+        # A directory association must not be necessary when a statement exists.
+        db.execute(delete(InvestorProduct).where(InvestorProduct.investor_id == people['历史持仓']))
+        for name in ['仅有确认单', '历史持仓']:
+            db.add(InvestorShareEvent(manager_id=ids['a'], investor_id=people[name],
+                product_id=own['id'], share_id=own['shares'][1]['id'], event_type='subscription',
+                evidence_stage='confirmation', status='confirmed', confirmation_date='2026-11-06',
+                units_delta=50, balance_after=50, created_by=ids['ops']))
+    response = client.get(f"/api/products/{own['id']}/investor-shares")
+    assert response.status_code == 200, response.text
+    rows = {r['investor']['display_name']: r['ledger'] for r in response.json()['investors']}
+    assert set(rows) == {'历史持仓', '零份额'}
+    assert len(rows['历史持仓']['positions']) == 1  # Event-only B class is excluded.
+    assert rows['历史持仓']['positions'][0]['current_units'] == '80.000000'
+    assert rows['零份额']['positions'][0]['current_units'] == '0.000000'
+    # Original materials/directory and confirmation history remain accessible.
+    directory = client.get(f"/api/managers/{ids['a']}/investors").json()
+    assert {p['id'] for p in directory} == set(people.values())
+    ledger = client.get(f"/api/investors/{people['仅有确认单']}/share-events").json()
+    assert ledger['positions'][0]['current_units'] == '50.000000'
 
 
 def test_custodian_position_statement_auto_imports_and_is_idempotent(env):

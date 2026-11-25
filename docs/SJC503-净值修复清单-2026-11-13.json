@@ -1,0 +1,70 @@
+{
+  "product_code": "SJC503",
+  "reason": "修复用户反馈的快捷建档产品净值缺失；仅补已核验的SJC503空缺单位净值",
+  "rows": [
+    {
+      "product_id": "ca367a89-facf-4ed2-8fff-b52a60e79621",
+      "manager_id": "bce4a070-f274-4984-a941-c8e4aa96c155",
+      "date": "2026-11-09",
+      "snapshot_id": "9c72cb3a-ab48-4975-b6c7-3414f699e754",
+      "selection_revision": 1,
+      "selection_status": "ready",
+      "valid": true,
+      "share_id": "24fa9a6e-8f2e-4c9b-b428-c4a92461330a",
+      "document_id": "fe5c4bab-6d47-4e04-b9e4-6a74bc5e19f4",
+      "sha256": "3d66b5d0bd07f2d6ede07c4258b7cd25072b11c0b84a93f453503d1ab307808f",
+      "unit_nav": "1",
+      "effective_id": null,
+      "effective_revision": null,
+      "action": "fill"
+    },
+    {
+      "product_id": "ca367a89-facf-4ed2-8fff-b52a60e79621",
+      "manager_id": "bce4a070-f274-4984-a941-c8e4aa96c155",
+      "date": "2026-11-10",
+      "snapshot_id": "5e7999ba-906f-419a-8b33-315a60d8c7fd",
+      "selection_revision": 1,
+      "selection_status": "ready",
+      "valid": true,
+      "share_id": "24fa9a6e-8f2e-4c9b-b428-c4a92461330a",
+      "document_id": "807f5525-8b22-446e-84e2-a8f1626f3772",
+      "sha256": "0d16141c4df6427f42c80e52ccd7b88f3893b7079cc903a1ef2e4bbfffbd4236",
+      "unit_nav": "0.9999",
+      "effective_id": null,
+      "effective_revision": null,
+      "action": "fill"
+    },
+    {
+      "product_id": "ca367a89-facf-4ed2-8fff-b52a60e79621",
+      "manager_id": "bce4a070-f274-4984-a941-c8e4aa96c155",
+      "date": "2026-11-11",
+      "snapshot_id": "41c20b14-a4f9-4f34-8a78-82df4ce3abce",
+      "selection_revision": 1,
+      "selection_status": "ready",
+      "valid": true,
+      "share_id": "24fa9a6e-8f2e-4c9b-b428-c4a92461330a",
+      "document_id": "2ad9a955-42aa-44cb-a145-241f565b26be",
+      "sha256": "ddce6ef4cbe9feaa95ce671753c6abf1d4b28662e3638e6ca4370ac0139e763e",
+      "unit_nav": "0.9999",
+      "effective_id": null,
+      "effective_revision": null,
+      "action": "fill"
+    },
+    {
+      "product_id": "ca367a89-facf-4ed2-8fff-b52a60e79621",
+      "manager_id": "bce4a070-f274-4984-a941-c8e4aa96c155",
+      "date": "2026-11-12",
+      "snapshot_id": "841f45f4-1f5a-4329-8d41-4e91694c6daf",
+      "selection_revision": 1,
+      "selection_status": "ready",
+      "valid": true,
+      "share_id": "24fa9a6e-8f2e-4c9b-b428-c4a92461330a",
+      "document_id": "cf2a1bcf-e3c6-411c-9779-b1cfbfe6d3f5",
+      "sha256": "6413173ec419b10f12d5aaac7175de0af9566e7ba24135eb9c33f22401bdb766",
+      "unit_nav": "0.9999",
+      "effective_id": "177d8cea-3d4c-4778-acb6-6b705607e4e5",
+      "effective_revision": 1,
+      "action": "skip"
+    }
+  ]
+}

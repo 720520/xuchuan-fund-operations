@@ -1,6 +1,9 @@
 """Deterministic mail classification and routing with the original as evidence."""
 
+import base64
 import re
+from ipaddress import ip_address
+from urllib.parse import unquote, urlsplit
 from dataclasses import dataclass
 from email.message import Message
 from html import escape
@@ -229,6 +232,7 @@ def _safe_email_style(value):
             name not in _EMAIL_CSS_PROPERTIES
             or not raw_value
             or len(raw_value) > 300
+            or any(character in raw_value for character in ("\\", "<", ">"))
             or any(
                 marker in unsafe
                 for marker in (
@@ -242,36 +246,187 @@ def _safe_email_style(value):
             )
         ):
             continue
-        declarations.append(f"{name}: {raw_value}")
-    return "; ".join(declarations)[:4000]
+        declaration = f"{name}: {raw_value}"
+        if sum(map(len, declarations)) + len(declarations) * 2 + len(declaration) > 4000:
+            break
+        declarations.append(declaration)
+    return "; ".join(declarations)
 
 
-def _safe_email_css(value):
-    """Keep ordinary email presentation rules while removing network-capable CSS."""
-    value = re.sub(r"/\*.*?\*/", "", str(value), flags=re.DOTALL)
-    rules = []
-    for selector, declarations in re.findall(r"([^{}]+)\{([^{}]*)\}", value):
-        selector = selector.strip()
-        if (
-            not selector
-            or selector.startswith("@")
-            or len(selector) > 300
-            or not re.fullmatch(r"[a-zA-Z0-9_#.\-\s,:>+~*\[\]='\"()]+", selector)
-        ):
+def _css_blocks(value):
+    """Read whole blocks so nested media rules cannot leak into global CSS."""
+    start, depth, quote, escaped, selector = 0, 0, None, False, ""
+    for index, character in enumerate(value):
+        if escaped:
+            escaped = False
             continue
+        if character == "\\":
+            escaped = True
+            continue
+        if quote:
+            if character == quote:
+                quote = None
+            continue
+        if character in {"'", '"'}:
+            quote = character
+        elif character == ";" and depth == 0:
+            start = index + 1  # discard standalone @import etc.
+        elif character == "{":
+            if depth == 0:
+                selector, start = value[start:index].strip(), index + 1
+            depth += 1
+        elif character == "}" and depth:
+            depth -= 1
+            if depth == 0:
+                yield selector, value[start:index]
+                start = index + 1
+
+
+def _bounded_css(rules):
+    result, size = [], 0
+    for rule in rules:
+        if size + len(rule) > 20000:
+            break
+        result.append(rule)
+        size += len(rule)
+    return "".join(result)
+
+
+def _safe_email_css(value, depth=0):
+    """Keep scoped email CSS and screen media conditions, without network CSS."""
+    if depth > 4:
+        return ""
+    value = re.sub(r"/\*.*?\*/", "", str(value), flags=re.DOTALL)[:100000]
+    rules = []
+    for selector, declarations in _css_blocks(value):
+        if selector.lower().startswith("@media "):
+            query = selector[7:].strip().lower()
+            # Keep only display queries; never flatten print-only/unsupported rules.
+            if (len(query) <= 250 and re.fullmatch(r"[a-z0-9\s():,./-]+", query)
+                    and not set(re.findall(r"[a-z-]+", query)) - {
+                        "screen", "all", "only", "not", "and", "or", "width", "min-width", "max-width",
+                        "height", "min-height", "max-height", "orientation", "portrait", "landscape",
+                        "px", "em", "rem", "print",
+                    }):
+                nested = _safe_email_css(declarations, depth + 1)
+                if nested:
+                    rules.append(f"@media {query}{{{nested}}}")
+            continue
+        if (not selector or selector.startswith("@") or len(selector) > 300
+                or not re.fullmatch(r"[a-zA-Z0-9_#.\-\s,:>+~*\[\]='\"()]+", selector)):
+            continue
+        scoped = []
+        for part in selector.split(","):
+            part = re.sub(r"^(?:(?:html|body|:root)(?:\s+|$))+", "", part.strip(), flags=re.I)
+            scoped.append("#xuchuan-mail-content" + (f" {part}" if part else ""))
         safe_declarations = _safe_email_style(declarations)
         if safe_declarations:
-            rules.append(f"{selector}{{{safe_declarations}}}")
-    return "".join(rules)[:20000]
+            rules.append(f"{','.join(scoped)}{{{safe_declarations}}}")
+    return _bounded_css(rules)
+
+
+_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+_MAX_IMAGE_BYTES = 4 * 1024 * 1024
+_MAX_RENDERED_IMAGES = 12 * 1024 * 1024
+
+
+def _image_key(value):
+    return unquote(str(value or "").strip()).strip("<>")
+
+
+def _inline_mail_images(message):
+    images = {}
+    total = 0
+    for part in message.walk():
+        if (part.is_multipart() or part.get_content_disposition() == "attachment"
+                or part.get_content_type() not in _IMAGE_TYPES):
+            continue
+        keys = [_image_key(part.get("Content-ID")), _image_key(part.get("Content-Location"))]
+        if not any(keys):
+            continue
+        payload = part.get_payload(decode=True)
+        if not payload or len(payload) > _MAX_IMAGE_BYTES or total + len(payload) > _MAX_RENDERED_IMAGES:
+            continue
+        total += len(payload)
+        source = f"data:{part.get_content_type()};base64,{base64.b64encode(payload).decode('ascii')}"
+        for key in keys:
+            if key:
+                images.setdefault(key, source)
+    return images
+
+
+def _external_image_url(value):
+    value = "https:" + value if value.startswith("//") else value
+    # Old email templates often use HTTP CDN links. Try their HTTPS equivalent,
+    # never downgrade the viewer or allow mixed-content HTTP image requests.
+    if value[:7].lower() == "http://":
+        value = "https://" + value[7:]
+    try:
+        parts = urlsplit(value)
+        host = (parts.hostname or "").lower()
+        if (parts.scheme.lower() != "https" or not host or parts.username or parts.password
+                or parts.port not in {None, 443} or any(char.isspace() for char in value)
+                or "." not in host or host.endswith((".local", ".localhost", ".internal"))):
+            return None
+        try:
+            if not ip_address(host).is_global:
+                return None
+        except ValueError:
+            pass
+        return value
+    except ValueError:
+        return None
 
 
 class _EmailHTMLSanitizer(HTMLParser):
     """Small allow-list sanitizer for displaying archived email in a sandboxed iframe."""
 
-    def __init__(self):
+    def __init__(self, images=None, allow_external_images=False):
         super().__init__(convert_charrefs=True)
         self.parts = []
         self.hidden_depth = 0
+        self.images = images or {}
+        self.allow_external_images = allow_external_images
+        self.external_image_count = 0
+        self.unavailable_image_count = 0
+        self.image_bytes = 0
+
+    def _image(self, attrs):
+        attributes = dict(attrs)
+        source = str(attributes.get("src") or "").strip()
+        key = _image_key(source[4:] if source.lower().startswith("cid:") else source)
+        image = self.images.get(key)
+        external = False
+        if not image and re.fullmatch(r"data:image/(?:png|gif|jpe?g|webp);base64,[a-zA-Z0-9+/=\s]+", source):
+            image = source
+        if not image:
+            remote = _external_image_url(source)
+            if remote:
+                # Hidden remote images are commonly read receipts. They are not
+                # needed to render the message and must not make network requests.
+                style = str(attributes.get("style") or "")
+                if re.search(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)(?:\s*!important)?\s*(?:;|$)", style, re.I):
+                    return ""
+                external = True
+                self.external_image_count += 1
+                if self.allow_external_images:
+                    image = remote
+        if image and image.startswith("data:"):
+            if len(image) > _MAX_IMAGE_BYTES * 4 // 3 + 100 or self.image_bytes + len(image) > _MAX_RENDERED_IMAGES:
+                image = None
+            else:
+                self.image_bytes += len(image)
+        if not image:
+            if not external:
+                self.unavailable_image_count += 1
+            label = "外部图片未加载" if external else "内嵌图片不可用，请下载邮件原件查看"
+            if attributes.get("alt"):
+                label += "：" + str(attributes["alt"])[:200]
+            return f'<span class="xuchuan-image-placeholder" role="img" aria-label="{escape(label, quote=True)}">{escape(label)}</span>'
+        # Replace CID with data bytes, retain safe dimensions and never send referrers.
+        attrs = [(name, value) for name, value in attrs if name.lower() not in {"src", "srcset", "alt", "loading", "referrerpolicy"}]
+        attrs += [("src", image), ("alt", attributes.get("alt") or "邮件图片")]
+        return f'<img{self._attributes("img", attrs)} referrerpolicy="no-referrer">'
 
     def _attributes(self, tag, attrs):
         result = []
@@ -305,13 +460,13 @@ class _EmailHTMLSanitizer(HTMLParser):
                 value = value if re.match(
                     r"^data:image/(?:png|gif|jpe?g|webp);base64,[a-zA-Z0-9+/=\s]+$",
                     value,
-                ) else ""
+                ) or (self.allow_external_images and _external_image_url(value)) else ""
             elif name == "title":
                 value = value[:500]
             elif name == "class":
                 value = value if re.fullmatch(r"[a-zA-Z0-9 _-]{1,500}", value) else ""
             elif name == "id":
-                value = value if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_:-]{0,100}", value) else ""
+                value = value if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_:-]{0,100}", value) and not value.lower().startswith("xuchuan-") else ""
             else:
                 value = ""
             if value:
@@ -330,7 +485,7 @@ class _EmailHTMLSanitizer(HTMLParser):
             self.hidden_depth = 1
             return
         if tag in _EMAIL_HTML_TAGS:
-            self.parts.append(f"<{tag}{self._attributes(tag, attrs)}>")
+            self.parts.append(self._image(attrs) if tag == "img" else f"<{tag}{self._attributes(tag, attrs)}>")
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -349,8 +504,17 @@ class _EmailHTMLSanitizer(HTMLParser):
             self.parts.append(escape(data))
 
 
-def safe_message_html(message: Message):
-    """Return inactive, self-contained HTML when the message has an HTML alternative."""
+def mail_body_csp(allow_external_images=False):
+    return (
+        "default-src 'none'; "
+        f"img-src data:{' https:' if allow_external_images else ''}; "
+        "style-src 'unsafe-inline'; font-src data:; media-src 'none'; "
+        "frame-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
+    )
+
+
+def safe_message_html(message: Message, *, allow_external_images=False, image_info=None):
+    """Render inert HTML, embedding MIME images and gating external images on opt-in."""
     candidates = []
     for part in message.walk():
         if (
@@ -366,28 +530,38 @@ def safe_message_html(message: Message):
     if not candidates:
         return None
     source = max(candidates, key=len)
-    safe_css = "".join(
+    safe_css = _bounded_css(
         _safe_email_css(block)
         for block in re.findall(r"<style[^>]*>(.*?)</style\s*>", source, flags=re.I | re.S)
-    )[:20000]
-    sanitizer = _EmailHTMLSanitizer()
+    )
+    sanitizer = _EmailHTMLSanitizer(_inline_mail_images(message), allow_external_images)
     try:
         sanitizer.feed(source)
         sanitizer.close()
     except Exception:
         return None
+    if image_info is not None:
+        image_info.update(external_image_count=sanitizer.external_image_count,
+                          unavailable_image_count=sanitizer.unavailable_image_count)
     body = "".join(sanitizer.parts).strip()
     if not body:
         return None
     return (
         "<!doctype html><html><head><meta charset=\"utf-8\">"
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; "
-        "img-src data:; style-src 'unsafe-inline'; font-src data:; media-src 'none'; "
-        "frame-src 'none'; form-action 'none'; base-uri 'none'\">"
+        "<meta name=\"referrer\" content=\"no-referrer\">"
+        f'<meta http-equiv="Content-Security-Policy" content="{mail_body_csp(allow_external_images)}">'
         "<style>html{color-scheme:light}body{margin:0;background:#fffefa;"
         "color:#30322d;font-family:Arial,'Microsoft YaHei',sans-serif;line-height:1.6;"
         "overflow-wrap:anywhere}table{max-width:100%}img{max-width:100%;height:auto}"
         f"{safe_css}"
+        "#xuchuan-mail-content.xuchuan-mail-fit,#xuchuan-mail-content.xuchuan-mail-fit :is(div,table,pre,blockquote){max-width:100%!important;min-width:0!important}"
+        "#xuchuan-mail-content.xuchuan-mail-fit table{width:100%!important;table-layout:auto!important}"
+        "#xuchuan-mail-content.xuchuan-mail-fit :is(div,p,td,th){white-space:normal!important;overflow-wrap:anywhere!important}"
+        "#xuchuan-mail-content.xuchuan-mail-fit pre{white-space:pre-wrap!important}"
+        ".xuchuan-image-placeholder{display:inline-block!important;max-width:100%!important;"
+        "padding:8px 12px!important;margin:4px!important;height:auto!important;"
+        "color:#65695f!important;background:#f1f1eb!important;border:1px dashed #b8bcaf!important;"
+        "font:13px/1.5 Arial,sans-serif!important;white-space:normal!important}"
         "html,body{width:100%!important;height:100%!important;overflow:hidden!important}"
         "#xuchuan-mail-scroll{box-sizing:border-box;width:100%;height:100vh;"
         "max-width:none!important;margin:0!important;padding:24px;overflow:auto!important;"
@@ -397,7 +571,7 @@ def safe_message_html(message: Message):
         "#xuchuan-mail-scroll::-webkit-scrollbar-thumb{background:#a8aa9f;border:3px solid #eeeee8;"
         "border-radius:8px}"
         "</style>"
-        f"</head><body><div id=\"xuchuan-mail-scroll\">{body}</div></body></html>"
+        f"</head><body><div id=\"xuchuan-mail-scroll\"><div id=\"xuchuan-mail-content\">{body}</div></div></body></html>"
     )
 
 
@@ -498,8 +672,13 @@ def classify(message: Message, folder=""):
         all_text, ("投资监督", "违反", "违规", "超限", "交割月风险", "风险提示")
     ):
         return Classification("risk_monitoring", "task", "high", 96, "核查风险或投资监督事项")
+    if _contains(subject_and_files, ("交易确认", "业务确认", "认购确认", "申购确认", "赎回确认")):
+        return Classification("investor_redemption", "receipt", "normal", 98)
     if _contains(subject_and_files, ("投资人份额", "投资者份额", "持仓份额表")):
         return Classification("investor_redemption", "receipt", "normal", 98)
+    from .nav_reference import is_reference_mail
+    if is_reference_mail(subject, str(message.get('From', ''))):
+        return Classification('virtual_nav', 'receipt', 'normal', 98)
     if _contains(subject_and_files, ("估值表", "估值文件", "净值", "单位净值")):
         return Classification("nav_valuation", "receipt", "normal", 96)
     if _contains(folder_text, ("基金估值", "净值")):
@@ -676,7 +855,7 @@ def ensure_mail_item(db, original, message):
                 due_at=_due_at(combined, business_date),
             )
         )
-    _route_attachments(db, original, result.category == "nav_valuation")
+    _route_attachments(db, original, result.category in {"nav_valuation", "virtual_nav"})
     return item
 
 
@@ -713,7 +892,7 @@ def apply_manual_classification(db, item, category, handling_mode, suggested_act
         action.updated_at = now()
         action.revision += 1
     _route_attachments(
-        db, original, category == "nav_valuation" and handling_mode != "archive"
+        db, original, category in {"nav_valuation", "virtual_nav"} and handling_mode != "archive"
     )
     return item
 

@@ -3,13 +3,14 @@ import { ArrowRight, Check, ChevronRight, Download, FileText, Mail, Search } fro
 
 import {
   number,
-  useResource,
   type Investor,
   type InvestorShareEvent,
   type InvestorShareLedger,
   type Product,
   type ProductInvestorShareLedger,
 } from "../api";
+import { useQueryResource } from "../query-resource";
+import { positionEvidence, positionPresentation } from "../investor-position";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Empty, ErrorNote, Status } from "./workspace-primitives";
@@ -59,27 +60,15 @@ function sameShare(
 }
 
 function holdingCurrentUnits(holding: ShareWorkspaceHolding) {
-  if (holding.position.current_units !== null) return holding.position.current_units;
-  const snapshotDate = holding.position.snapshot_as_of_date || "";
-  const eventDate = shareEventDate(holding.latestEvent);
-  if (holding.position.latest_snapshot_units !== null && snapshotDate >= eventDate) {
-    return holding.position.latest_snapshot_units;
-  }
-  return holding.latestEvent?.balance_after ?? holding.position.confirmed_units ?? holding.position.latest_snapshot_units;
+  return positionPresentation(holding.position).units;
 }
 
 function holdingHasDifference(holding: ShareWorkspaceHolding) {
-  return Boolean(
-    holding.position.difference &&
-    Number(holding.position.difference) !== 0,
-  );
+  return holding.position.difference !== null && Number(holding.position.difference) !== 0;
 }
 
 function holdingDataDate(holding: ShareWorkspaceHolding) {
-  if (holding.position.current_as_of_date) return holding.position.current_as_of_date;
-  const snapshotDate = holding.position.snapshot_as_of_date || "";
-  const eventDate = shareEventDate(holding.latestEvent);
-  return snapshotDate >= eventDate ? snapshotDate : eventDate;
+  return positionPresentation(holding.position).date;
 }
 
 export function InvestorShareWorkspace({
@@ -108,11 +97,11 @@ export function InvestorShareWorkspace({
   const selectedEntity = entities.find((entry) => entry.id === entityId) || entities[0];
   const selectedInvestor = perspective === "investor" ? selectedEntity as Investor | undefined : undefined;
   const selectedProduct = perspective === "product" ? selectedEntity as Product | undefined : undefined;
-  const investorLedgerState = useResource<InvestorShareLedger>(
+  const investorLedgerState = useQueryResource<InvestorShareLedger>(
     selectedInvestor ? `/investors/${selectedInvestor.id}/share-events` : null,
     revision,
   );
-  const productLedgerState = useResource<ProductInvestorShareLedger>(
+  const productLedgerState = useQueryResource<ProductInvestorShareLedger>(
     perspective === "product" && selectedProduct
       ? `/products/${selectedProduct.id}/investor-shares`
       : null,
@@ -129,9 +118,7 @@ export function InvestorShareWorkspace({
   const activeLedger = investorLedgerState.data;
   const holdings: ShareWorkspaceHolding[] = perspective === "investor"
     ? (activeLedger?.positions || []).map((position) => {
-        const latestEvent = activeLedger?.events.find(
-          (event) => event.status !== "void" && event.product_id === position.product_id && sameShare(position.share_id, event),
-        );
+        const latestEvent = positionEvidence(activeLedger!, position).event;
         const latestSnapshot = activeLedger?.snapshots.find(
           (snapshot) => snapshot.product_id === position.product_id && sameShare(position.share_id, snapshot),
         );
@@ -155,9 +142,7 @@ export function InvestorShareWorkspace({
           position,
           ledger,
           investor,
-          latestEvent: ledger.events.find(
-            (event) => event.status !== "void" && event.product_id === position.product_id && sameShare(position.share_id, event),
-          ),
+          latestEvent: positionEvidence(ledger, position).event,
           latestSnapshot: ledger.snapshots.find(
             (snapshot) => snapshot.product_id === position.product_id && sameShare(position.share_id, snapshot),
           ),
@@ -177,7 +162,7 @@ export function InvestorShareWorkspace({
   ].filter(Boolean)).size;
   const attentionCount = holdings.filter((holding) =>
     holdingHasDifference(holding) ||
-    holding.latestEvent?.status === "pending",
+    holdingCurrentUnits(holding) === null,
   ).length;
   const loading = perspective === "investor" ? investorLedgerState.loading : productLedgerState.loading;
   const error = perspective === "investor" ? investorLedgerState.error : productLedgerState.error;
@@ -214,7 +199,7 @@ export function InvestorShareWorkspace({
             onChange={(event) => setQuery(event.target.value)}
           />
         </div>
-        <span className="share-auto-note"><i />邮件自动入账 · 仅异常需要处理</span>
+        <span className="share-auto-note"><i />持仓表自动整理 · 按数据日期核对</span>
       </div>
       <div className="share-workspace-grid">
         <aside className="share-entity-panel">
@@ -252,7 +237,7 @@ export function InvestorShareWorkspace({
                   <span>当前{perspective === "investor" ? "投资者" : "产品"}</span>
                   <h2>{selectedInvestor?.display_name || selectedProduct?.name}</h2>
                   <p>{selectedInvestor
-                    ? `${investorTypeLabels[selectedInvestor.investor_type]} · ${suitabilityClassLabels[selectedInvestor.suitability_class || "unknown"]} · 最新份额以邮件记录为准`
+                    ? `${investorTypeLabels[selectedInvestor.investor_type]} · ${suitabilityClassLabels[selectedInvestor.suitability_class || "unknown"]} · 显示最近有依据的份额及日期`
                     : `${selectedProduct?.code || "产品代码待补"} · 按投资者查看持有份额及来源`}</p>
                 </div>
                 <div className="share-subject-stats">
@@ -280,21 +265,20 @@ export function InvestorShareWorkspace({
                       <div className="share-position-list">
                         {holdings.map((holding) => {
                           const currentUnits = holdingCurrentUnits(holding);
-                          const hasDifference = holdingHasDifference(holding);
-                          const pending = holding.latestEvent?.status === "pending";
+                          const display = positionPresentation(holding.position);
                           return (
                             <button key={holding.key} className={holding.key === activeHoldingKey ? "current" : ""} onClick={() => setHoldingKey(holding.key)}>
                               <span className="share-position-identity"><strong>{holding.title}</strong><small>{holding.subtitle} · 数据日 {holdingDataDate(holding) || "待补充"}</small></span>
-                              <span className="share-position-number"><small>当前份额</small><strong>{currentUnits === null ? "待建立" : number(currentUnits)}</strong></span>
+                              <span className="share-position-number"><small>最近已知份额</small><strong>{currentUnits === null ? "待核实" : number(currentUnits, 6)}</strong></span>
                               <span className="share-position-change"><small>最近变动</small><strong>{holding.latestEvent ? `${shareEventLabels[holding.latestEvent.event_type]} ${holding.latestEvent.units_delta === null ? "" : number(holding.latestEvent.units_delta)}` : "托管快照"}</strong></span>
-                              <Status state={hasDifference || pending ? "open" : "completed"} text={hasDifference ? "快照差异" : pending ? "待处理" : "已同步"} />
+                              <Status state={display.attention ? "open" : "completed"} text={display.status} />
                               <ChevronRight size={15} />
                             </button>
                           );
                         })}
                       </div>
                     ) : (
-                      <Empty title={loading ? "正在读取份额…" : "尚无份额记录"} text="收到并识别投资者份额邮件后，将在这里自动形成当前持仓。" />
+                      <Empty title={loading ? "正在读取份额…" : "尚无份额记录"} text="取得包含投资者名称、日期和份额的持仓资料后显示；仅有净值邮件无法推算投资者余额。" />
                     )}
                     {allEvents.length > 0 && (
                       <div className="share-recent-events">
@@ -312,27 +296,22 @@ export function InvestorShareWorkspace({
                     {activeHolding ? (() => {
                       const currentUnits = holdingCurrentUnits(activeHolding);
                       const hasDifference = holdingHasDifference(activeHolding);
-                      const snapshotIsOlder = Boolean(
-                        activeHolding.position.snapshot_as_of_date &&
-                        shareEventDate(activeHolding.latestEvent) &&
-                        activeHolding.position.snapshot_as_of_date < shareEventDate(activeHolding.latestEvent),
-                      );
+                      const display = positionPresentation(activeHolding.position);
                       return (
                         <div className="share-evidence-card">
-                          <header><span>份额详情 · 数据依据</span><h3>{activeHolding.title}</h3><p>{activeHolding.subtitle} · 数据日 {holdingDataDate(activeHolding) || "待补充"}</p><div><span><small>当前有效份额</small><strong>{currentUnits === null ? "待建立" : number(currentUnits)}</strong></span><Status state={hasDifference ? "open" : "completed"} text={hasDifference ? "存在差异" : "来源已留痕"} /></div></header>
+                          <header><span>份额详情 · 数据依据</span><h3>{activeHolding.title}</h3><p>{activeHolding.subtitle} · 数据日 {holdingDataDate(activeHolding) || "待补充"}</p><div><span><small>最近已知份额</small><strong>{currentUnits === null ? "待核实" : number(currentUnits, 6)}</strong></span><Status state={display.attention ? "open" : "completed"} text={display.status} /></div></header>
                           <section className="share-evidence-chain">
                             <strong>证据链</strong>
+                            {activeHolding.position.reviewed_exit && <article><i><Check size={12} /></i><div><strong>已核实全部赎回</strong><p>{activeHolding.position.reviewed_exit.confirmation_date} · 原持仓快照保留备查</p>{activeHolding.position.reviewed_exit.mail_item_ids.map(id => <button key={id} onClick={() => onOpenMail(id)}>查看赎回来源邮件 <ArrowRight size={11} /></button>)}{canDownload && activeHolding.position.reviewed_exit.document_ids.map(id => <a key={id} href={`/api/documents/${id}/download`}>下载赎回确认依据 <ArrowRight size={11} /></a>)}</div></article>}
                             {activeHolding.latestEvent?.source_mail_item_id && <article><i><Mail size={12} /></i><div><strong>{activeHolding.latestEvent.source_mail_title || "投资者份额邮件"}</strong><p>原始邮件 · 接收后只读留存</p><button onClick={() => onOpenMail(activeHolding.latestEvent!.source_mail_item_id!)}>查看原始邮件 <ArrowRight size={11} /></button></div></article>}
+                            {activeHolding.latestSnapshot?.source_mail_item_id && activeHolding.latestSnapshot.source_mail_item_id !== activeHolding.latestEvent?.source_mail_item_id && <article><i><Mail size={12} /></i><div><strong>托管快照来源邮件</strong><button onClick={() => onOpenMail(activeHolding.latestSnapshot!.source_mail_item_id!)}>查看原始邮件 <ArrowRight size={11} /></button></div></article>}
                             {(activeHolding.latestEvent?.source_document_id || activeHolding.latestSnapshot?.source_document_id) && <article><i><FileText size={12} /></i><div><strong>{activeHolding.latestEvent?.source_document_name || "托管份额附件"}</strong><p>邮件附件 · 已关联份额记录</p>{canDownload && <a href={`/api/documents/${activeHolding.latestEvent?.source_document_id || activeHolding.latestSnapshot?.source_document_id}/download`}>下载附件 <ArrowRight size={11} /></a>}</div></article>}
                             {activeHolding.latestEvent && <article><i><Check size={12} /></i><div><strong>{shareEventLabels[activeHolding.latestEvent.event_type]} {activeHolding.latestEvent.units_delta === null ? "" : number(activeHolding.latestEvent.units_delta)}</strong><p>{shareEventStatusLabels[activeHolding.latestEvent.status]} · 原始记录保留</p></div></article>}
-                            {!activeHolding.latestEvent?.source_mail_item_id && !activeHolding.latestEvent?.source_document_id && !activeHolding.latestSnapshot?.source_document_id && <p className="material-list-empty">来源标识已保存，暂无可直接打开的邮件或附件。</p>}
+                            {!activeHolding.latestEvent?.source_mail_item_id && !activeHolding.latestSnapshot?.source_mail_item_id && !activeHolding.latestEvent?.source_document_id && !activeHolding.latestSnapshot?.source_document_id && <p className="material-list-empty">来源标识已保存，暂无可直接打开的邮件或附件。</p>}
                           </section>
                           <div className={hasDifference ? "share-reconcile attention" : "share-reconcile"}>
-                            {activeHolding.position.latest_snapshot_units !== null
-                              ? snapshotIsOlder
-                                ? `托管快照 ${number(activeHolding.position.latest_snapshot_units)} 早于最新份额邮件，当前份额采用后续邮件中的确认后余额。`
-                                : `托管快照 ${number(activeHolding.position.latest_snapshot_units)}，台账份额 ${activeHolding.position.confirmed_units === null ? "待建立" : number(activeHolding.position.confirmed_units)}。${hasDifference ? `相差 ${number(activeHolding.position.difference)}，请到异常中心处理。` : "两者一致，无需人工核对。"}`
-                              : "尚无托管快照；当前份额来自已接收的份额业务邮件。"}
+                            {`${display.source}。${display.reconciliation}`}
+
                           </div>
                         </div>
                       );

@@ -232,6 +232,10 @@ def _parse_workbook(filename, content, max_rows, context):
     from .custodian_parsers import is_known_custodian, select_adapter
 
     tables = list(extract_tables(filename, content, max_rows))
+    from .nav_reference import VERSION, inspect_reference
+    reference = inspect_reference(filename, tables, context)
+    if reference is not None:
+        return [], ([{'row': 'file', 'reason': reference['error']}] if 'error' in reference else []), VERSION
     adapter = select_adapter(tables, context)
     if not adapter:
         if is_known_custodian(context):
@@ -284,6 +288,9 @@ def parse(filename, content, max_rows=10000, context=None):
                 member_records, member_errors, version = _parse_workbook(
                     member_name, archive.read(member), max_rows, context
                 )
+                from .nav_reference import VERSION
+                if version == VERSION and not member_errors:
+                    member_errors = [{'row': 'file', 'reason': '虚拟净值参考资料请通过解包后的独立原件归档，不进入正式净值'}]
                 for record in member_records:
                     record["row_key"] = f"{member_name}:{record['row_key']}"
                 for error in member_errors:
@@ -291,7 +298,7 @@ def parse(filename, content, max_rows=10000, context=None):
                 records.extend(member_records)
                 errors.extend(member_errors)
                 versions.add(version)
-        if not records and not errors:
+        if not records and not errors and not versions:
             errors.append({"row": "file", "reason": "压缩包内没有可解析的 Excel/CSV 附件"})
         return {
             "records": records,
@@ -299,4 +306,8 @@ def parse(filename, content, max_rows=10000, context=None):
             "parser_version": "+".join(sorted(versions)) or "archive-v1",
         }
     records, errors, version = _parse_workbook(filename, content, max_rows, context)
-    return {"records": records, "errors": errors, "parser_version": version}
+    result = {"records": records, "errors": errors, "parser_version": version}
+    from .nav_reference import VERSION, inspect_reference
+    if version == VERSION and not errors:
+        result['reference'] = inspect_reference(filename, list(extract_tables(filename, content, max_rows)), context)
+    return result

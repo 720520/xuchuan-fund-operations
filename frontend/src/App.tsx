@@ -1,6 +1,17 @@
+import { ArchiveExtractionPanel } from "./components/archive-extraction-panel";
+import { ProcessingProgress } from "./components/processing-progress";
+import { ProcessingReviews, type ProcessingReviewSelection } from "./components/processing-reviews";
+import { PositionImportPanel } from "./components/position-import-panel";
+import { BusinessInvestors } from "./components/business-investors";
+import { ArchivePage } from "./pages/ArchivePage";
+import { EvidencePreview } from "./components/evidence-preview";
+import { DocumentPreview } from "./components/document-preview";
 import { type ReceiptPolicy } from "./receipt-settings";
-import { ProductOverviewPage } from "./pages/ProductOverviewPage";
+import { availableSections, sectionForView } from "./navigation";
+import { OperationCalendar } from "./operation-calendar";
+import { PositionChangePanel } from "./components/position-change-panel";
 import { ProductDetailPage } from "./pages/ProductDetailPage";
+import { ValuationPanel } from "./components/valuation-panel";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ProductsPage } from "./pages/ProductsPage";
 import { NavPage } from "./pages/NavPage";
@@ -9,16 +20,17 @@ import { AuditPage } from "./pages/AuditPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { MailPage } from "./pages/MailPage";
 import { MailDetailView } from "./components/mail-detail-view";
+import { MailFollowup } from "./components/mail-followup";
+import { MaterialReview } from "./components/material-review";
 import { useEffect, useState } from "react";
 import {
   Activity,
   ArrowRight,
   Building2,
-  ChartNoAxesCombined,
+  BriefcaseBusiness,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
-  ClipboardList,
   Download,
   FileText,
   FolderOpen,
@@ -36,15 +48,10 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { BusinessMatterWorkspace } from "./business-matters";
+import { AccountOpeningWorkspace } from "./account-opening";
 import { Button } from "./components/ui/button";
 import { Empty, ErrorNote, PageTitle, Status } from "./components/workspace-primitives";
-import {
-  MaterialFilters,
-  MaterialTable,
-  materialCategoryLabel,
-  materialCategoryOf,
-  materialProductIds,
-} from "./components/material-documents";
 import {
   InvestorShareWorkspace,
   shareEventLabels,
@@ -67,6 +74,7 @@ import {
 } from "./components/ui/table";
 import {
   api,
+  downloadFile,
   lifecycleLabel,
   post,
   put,
@@ -77,7 +85,9 @@ import {
   taskLabel,
   timestamp,
   type Audit,
+  type BusinessMatter,
   type Candidate,
+  type ProductCandidateGroup,
   type Doc,
   type DocPage,
   type History,
@@ -86,23 +96,27 @@ import {
   type InvestorShareEvent,
   type MailItem,
   type Mailbox,
+  type MaterialBasket,
+  type MaterialExportResult,
+  type MaterialExportSummary,
   type MaterialWorkspaceSummary,
   type Manager,
   type Me,
   type Member,
+  type OperationsWorkbench,
   type Product,
   type ProductFiling,
   type Task,
 } from "./api";
 import {
   ActionForm,
+  BusinessMatterForm,
   Field,
   InvestorForm,
   InvestorBankAccountForm,
   InvestorPositionSnapshotForm,
   InvestorShareEventForm,
   LifecycleForm,
-  MaterialForm,
   MemberForm,
   NavExportForm,
   NavForm,
@@ -112,92 +126,22 @@ import {
   val,
 } from "./forms";
 
-const navigation = [
-  { id: "overview", label: "运营首页", icon: LayoutDashboard },
-  { id: "product-overview", label: "产品总览", icon: Layers3 },
-  { id: "products", label: "台账维护", icon: ClipboardList },
-  { id: "nav", label: "净值与估值", icon: ChartNoAxesCombined },
-  { id: "mail", label: "邮件中心", icon: Mail },
-  { id: "exceptions", label: "异常中心", icon: CircleAlert },
-  { id: "upload", label: "资料中心", icon: FolderOpen },
-  { id: "audit", label: "业务留痕", icon: ClipboardList },
-  { id: "settings", label: "组织与权限", icon: Settings2 },
-];
+const sectionIcons = {
+  work: LayoutDashboard, products: Layers3, mail: Mail,
+  business: BriefcaseBusiness, archive: FolderOpen, settings: Settings2,
+};
 
-const investorTypeLabels: Record<string, string> = {
-  individual: "个人投资者",
-  institution: "机构投资者",
-  fund_product: "私募基金产品",
-  asset_management: "资管计划",
-  manager_co_investment: "管理人跟投",
-  other: "其他",
-};
-const investorStatusLabels: Record<string, string> = {
-  pending: "待核对",
-  confirmed: "已核对",
-  historical: "历史投资者",
-};
-const investorSourceLabels: Record<string, string> = {
-  manual: "人工登记",
-  directory_reference: "待整理目录索引",
-  material: "已归档材料",
-};
-const suitabilityClassLabels: Record<string, string> = {
-  ordinary: "普通投资者",
-  professional: "专业投资者",
-  unknown: "待确认",
-};
-const specificObjectStatusLabels: Record<string, string> = {
-  unknown: "待确认",
-  pending: "处理中",
-  confirmed: "已确认",
-  expired: "已失效",
-  not_applicable: "不适用",
-};
-const qualifiedMaterialStatusLabels: Record<string, string> = {
-  unknown: "待确认",
-  missing: "缺失",
-  valid: "有效",
-  expired: "已到期",
-  not_applicable: "不适用",
-};
-type InvestorChecklistItem = {
-  key: string;
-  label: string;
-  patterns: string[];
-  materialTypes?: string[];
-  investorTypes?: Investor["investor_type"][];
-  suitabilityClasses?: ("ordinary" | "professional" | "unknown")[];
-};
-const investorMaterialChecklist: InvestorChecklistItem[] = [
-  { key: "commitment", label: "合格投资者承诺函", materialTypes: ["qualified_investor_commitment"], patterns: ["合格投资者承诺"] },
-  { key: "risk", label: "风险测评问卷", materialTypes: ["risk_questionnaire"], patterns: ["风险测评", "风险评估", "评估问卷", "测评问卷"] },
-  { key: "information", label: "投资者信息表", materialTypes: ["investor_information_form"], patterns: ["投资者信息表", "投资者基本信息表"] },
-  { key: "identity", label: "个人身份证明", materialTypes: ["identity_front", "identity_back", "identity_document"], patterns: ["身份证", "身份证明", "证件照片"], investorTypes: ["individual"] },
-  { key: "assets", label: "资产规模／收入证明", materialTypes: ["asset_proof"], patterns: ["资产规模", "资产证明", "收入证明", "金融资产"], investorTypes: ["individual"] },
-  { key: "institution", label: "机构证明材料", materialTypes: ["institution_certificate"], patterns: ["营业执照", "许可证", "机构证明"], investorTypes: ["institution"] },
-  { key: "representative", label: "法人及经办人证明", materialTypes: ["representative_identity", "authorization"], patterns: ["法人身份证", "法定代表人", "经办人", "授权委托"], investorTypes: ["institution", "fund_product", "asset_management"] },
-  { key: "filing", label: "产品备案证明", materialTypes: ["product_filing_certificate"], patterns: ["备案函", "备案证明", "产品证明"], investorTypes: ["fund_product", "asset_management"] },
-  { key: "tax", label: "税收身份声明", materialTypes: ["tax_declaration"], patterns: ["税收", "税务", "居民身份声明"] },
-  { key: "professional", label: "专业投资者证明", materialTypes: ["professional_investor_proof"], patterns: ["专业投资者"], suitabilityClasses: ["professional", "unknown"] },
-  { key: "specific", label: "特定对象确认材料", materialTypes: ["special_object_confirmation"], patterns: ["特定对象"] },
-];
-
-function matchesInvestorChecklist(document: Doc, item: InvestorChecklistItem) {
-  if (document.material_type && item.materialTypes?.includes(document.material_type)) return true;
-  const text = `${document.title || ""} ${document.filename} ${document.metadata_json.subject || ""}`.toLowerCase();
-  return item.patterns.some((pattern) => text.includes(pattern.toLowerCase()));
-}
-
-type InvestorDetailTab = "basic" | "suitability" | "accounts" | "general" | "business";
 type Modal =
+  | { kind: "processing-review"; selection: ProcessingReviewSelection }
   | { kind: "product"; candidate?: Candidate; documentId?: string }
   | { kind: "filing" }
   | { kind: "nav"; task?: Task }
   | { kind: "nav-export"; productId?: string }
   | { kind: "upload"; productId?: string; investorId?: string }
-  | { kind: "material"; document: Doc }
+  | { kind: "business-matter"; matter?: BusinessMatter; productId?: string; investorId?: string; documentId?: string }
   | { kind: "document-preview"; document: Doc }
+  | { kind: "material-review"; document: Doc }
+  | { kind: "mail-followup"; mailItemId: string }
   | { kind: "investor"; investor?: Investor }
   | { kind: "bank-account"; investor: Investor; account?: InvestorBankAccount }
   | { kind: "share-event"; investor?: Investor; sourceMail?: MailItem }
@@ -323,25 +267,15 @@ function Workspace({
     [mailTarget, setMailTarget] = useState<{ itemId: string; request: number } | null>(null),
     [feedback, setFeedback] = useState(""),
     [search, setSearch] = useState(""),
-    [materialSection, setMaterialSection] = useState<"relations" | "shares" | "documents" | "pending">("pending"),
-    [materialPerspective, setMaterialPerspective] = useState<"product" | "investor">("product"),
-    [investorDetailTab, setInvestorDetailTab] = useState<InvestorDetailTab>("suitability"),
-    [materialEntitySearch, setMaterialEntitySearch] = useState(""),
-    [materialOnlyAttention, setMaterialOnlyAttention] = useState(false),
-    [materialFilter, setMaterialFilter] = useState("all"),
     [materialProduct, setMaterialProduct] = useState(""),
     [materialInvestor, setMaterialInvestor] = useState(""),
-    [materialCategory, setMaterialCategory] = useState(""),
-    [materialSource, setMaterialSource] = useState(""),
-    [materialSensitivity, setMaterialSensitivity] = useState(""),
-    [investorMaterialScope, setInvestorMaterialScope] = useState<"all" | "general" | "business">("all"),
-    [materialPage, setMaterialPage] = useState(0),
     [showHiddenProducts, setShowHiddenProducts] = useState(false),
     [selectedProduct, setSelectedProduct] = useState(""),
     [selectedShare, setSelectedShare] = useState(""),
     [detailProductId, setDetailProductId] = useState(""),
     [detailReturnView, setDetailReturnView] = useState("overview"),
     [period, setPeriod] = useState("all");
+  const [uploadBusy, setUploadBusy] = useState(false);
   const [checkDate, setCheckDate] = useState("");
 
   const manager = me.managers.find((m) => m.id === managerId),
@@ -356,7 +290,6 @@ function Workspace({
     }
   }, [sidebarCollapsed]);
 
-  const materialPageSize = 50;
   const productsState = useResource<Product[]>(
     base && (perm?.read || perm?.admin)
       ? base + (perm?.read ? "/products" : "/product-settings")
@@ -375,7 +308,14 @@ function Workspace({
     base && perm?.archive ? base + "/documents" : null,
     revision,
   );
+  const productCandidatesState = useResource<{ items: ProductCandidateGroup[] }>(
+    base && perm?.archive ? base + "/product-candidates" : null, revision,
+  );
   const tasksState = useResource<Task[]>(base && perm?.member ? base + "/tasks" : null, revision);
+  const workbenchState = useResource<OperationsWorkbench>(
+    base && perm?.read ? base + "/operations-workbench" : null,
+    revision,
+  );
   const auditState = useResource<Audit[]>(
     base && (perm?.archive || perm?.admin) ? base + "/audit" : null,
     revision,
@@ -390,39 +330,6 @@ function Workspace({
   );
   const investorsState = useResource<Investor[]>(
     base && perm?.investor_read ? base + "/investors" : null,
-    revision,
-  );
-  const materialWorkspaceState = useResource<MaterialWorkspaceSummary>(
-    base && perm?.archive && view === "upload" ? base + "/material-workspace" : null,
-    revision,
-  );
-  const materialProducts = productsState.data || [];
-  const materialInvestors = investorsState.data || [];
-  const effectiveMaterialSection = perm?.investor_read ? materialSection : materialSection === "relations" ? "documents" : materialSection;
-  const primaryMaterialProduct = materialProduct || materialProducts[0]?.id || "";
-  const primaryMaterialInvestor = materialInvestor || materialInvestors[0]?.id || "";
-  const effectiveMaterialProduct = effectiveMaterialSection === "relations"
-    ? materialPerspective === "product" ? primaryMaterialProduct : materialProduct
-    : materialProduct;
-  const effectiveMaterialInvestor = effectiveMaterialSection === "relations"
-    ? materialPerspective === "investor" ? primaryMaterialInvestor : materialInvestor
-    : materialInvestor;
-  const materialParams = new URLSearchParams({
-    paginated: "true",
-    limit: String(materialPageSize),
-    offset: String(materialPage * materialPageSize),
-    status: effectiveMaterialSection === "pending" ? "work" : materialFilter,
-  });
-  if (effectiveMaterialProduct) materialParams.set("product_id", effectiveMaterialProduct);
-  if (effectiveMaterialInvestor) materialParams.set("investor_id", effectiveMaterialInvestor);
-  if (materialCategory) materialParams.set("category", materialCategory);
-  if (materialSource) materialParams.set("source", materialSource);
-  if (materialSensitivity) materialParams.set("sensitivity", materialSensitivity);
-  if (search.trim()) materialParams.set("q", search.trim());
-  const materialPageState = useResource<DocPage>(
-    base && perm?.archive && view === "upload" && effectiveMaterialSection !== "shares"
-      ? `${base}/documents?${materialParams.toString()}`
-      : null,
     revision,
   );
   const receiptState = useResource<ReceiptPolicy>(base && perm?.read ? base + "/receipt-policy" : null, revision);
@@ -474,23 +381,12 @@ function Workspace({
     setSelectedShare("");
     setModal(null);
     setSearch("");
-    setMaterialSection("pending");
-    setMaterialPerspective("product");
-    setInvestorDetailTab("suitability");
-    setMaterialEntitySearch("");
-    setMaterialOnlyAttention(false);
-    setMaterialFilter("all");
     setMaterialProduct("");
     setMaterialInvestor("");
-    setMaterialCategory("");
-    setMaterialSource("");
-    setMaterialSensitivity("");
-    setInvestorMaterialScope("all");
-    setMaterialPage(0);
     setDetailProductId("");
     setShowHiddenProducts(false);
     setFeedback("");
-    setView("overview");
+    setView(availableSections(perm)[0]?.views[0]?.id || "overview");
   }, [managerId]);
   useEffect(() => {
     if (!feedback) return;
@@ -519,253 +415,13 @@ function Workspace({
     }));
     go("mail");
   }
-  const visibleNav = navigation
-    .filter((n) => !["mail", "upload"].includes(n.id) || perm?.archive)
-    .filter((n) => n.id !== "exceptions" || perm?.member)
-    .filter((n) => n.id !== "settings" || perm?.admin)
-    .filter((n) => n.id !== "audit" || perm?.archive || perm?.admin);
-  const pending = tasks.filter((t) => t.status !== "resolved");
-  const pendingProductGroups = new Map<
-    string,
-    {
-      document: Doc;
-      candidate: Candidate;
-      documentIds: Set<string>;
-      names: Set<string>;
-      shares: Set<string>;
-    }
-  >();
-  docs.forEach((document) => {
-    (document.job?.result.errors || []).forEach((error) => {
-      if (!error.candidate) return;
-      const candidate = error.candidate;
-      const code = candidate.product_code?.trim() || "";
-      const name = candidate.product_name?.trim() || "";
-      const key = code
-        ? `code:${code}`
-        : name
-          ? `name:${name}`
-          : `unknown:${document.id}`;
-      const group = pendingProductGroups.get(key) || {
-        document,
-        candidate,
-        documentIds: new Set<string>(),
-        names: new Set<string>(),
-        shares: new Set<string>(),
-      };
-      group.documentIds.add(document.id);
-      if (name) group.names.add(name);
-      (candidate.share_class || "")
-        .split(/[，,、/]/)
-        .map((share) => share.trim())
-        .filter(Boolean)
-        .forEach((share) => group.shares.add(share));
-      pendingProductGroups.set(key, group);
-    });
-  });
-  const pendingProducts = Array.from(pendingProductGroups.values()).map((group) => ({
-    document: group.document,
-    sourceCount: group.documentIds.size,
-    nameVariants: Array.from(group.names),
-    candidate: {
-      ...group.candidate,
-      share_class: Array.from(group.shares).join(",") || group.candidate.share_class,
-    },
+  const visibleNav = availableSections(perm);
+  const activeSection = sectionForView(view);
+  const sectionViews = visibleNav.find(section => section.id === activeSection?.id)?.views || [];
+  const pendingProducts = (productCandidatesState.data?.items || []).map(group => ({
+    document: group.document, candidate: group.candidate,
+    sourceCount: group.source_count, nameVariants: group.name_variants,
   }));
-  const productNames = new Map(products.map((product) => [product.id, product.name]));
-  const materialDocuments = docs.filter((document) => !document.filename.toLowerCase().endsWith(".eml"));
-  const unorganizedMaterials = materialDocuments.filter((document) => document.material_status !== "organized");
-  const linkedMaterials = materialDocuments.filter((document) =>
-    materialProductIds(document).length > 0 || (document.investor_ids?.length || 0) > 0,
-  );
-  const attentionMaterials = materialDocuments.filter((document) =>
-    ["queued", "processing", "review"].includes(document.job?.status || ""),
-  );
-  const materialCounts = materialPageState.data?.counts || {
-    all: materialDocuments.length,
-    pending: unorganizedMaterials.length,
-    linked: linkedMaterials.length,
-    attention: attentionMaterials.length,
-    work: new Set([...unorganizedMaterials, ...attentionMaterials].map((document) => document.id)).size,
-  };
-  const filteredMaterials = materialPageState.data?.items || [];
-  const filteredMaterialTotal = materialPageState.data?.total || 0;
-  const workspaceSummary = materialWorkspaceState.data;
-  const productWorkspaceStats = new Map(
-    (workspaceSummary?.products || []).map((item) => [item.id, item]),
-  );
-  const investorWorkspaceStats = new Map(
-    (workspaceSummary?.investors || []).map((item) => [item.id, item]),
-  );
-  const materialRelationStats = new Map(
-    (workspaceSummary?.relations || []).map((item) => [
-      `${item.product_id}:${item.investor_id}`,
-      item,
-    ]),
-  );
-  const materialNeedsAttention = (document: Doc) =>
-    document.material_status !== "organized" ||
-    ["queued", "processing", "review"].includes(document.job?.status || "");
-  const documentsFor = (productId?: string, investorId?: string) =>
-    materialDocuments.filter((document) =>
-      (!productId || materialProductIds(document).includes(productId)) &&
-      (!investorId || (document.investor_ids || []).includes(investorId)),
-    );
-  const productEntities = products.map((product) => {
-    const entityDocuments = documentsFor(product.id);
-    const relatedInvestorIds = new Set(
-      investors
-        .filter((investor) => investor.product_ids.includes(product.id))
-        .map((investor) => investor.id),
-    );
-    const stats = productWorkspaceStats.get(product.id);
-    return {
-      ...product,
-      relationCount: stats?.relation_count ?? relatedInvestorIds.size,
-      materialCount: stats?.material_count ?? entityDocuments.length,
-      attentionCount: stats?.attention_count ?? entityDocuments.filter(materialNeedsAttention).length,
-    };
-  });
-  const investorEntities = investors.map((investor) => {
-    const entityDocuments = documentsFor(undefined, investor.id);
-    const relatedProductIds = new Set(investor.product_ids);
-    const stats = investorWorkspaceStats.get(investor.id);
-    return {
-      ...investor,
-      relationCount: stats?.relation_count ?? relatedProductIds.size,
-      materialCount: stats?.material_count ?? entityDocuments.length,
-      attentionCount: stats?.attention_count ??
-        entityDocuments.filter(materialNeedsAttention).length + (investor.status === "pending" ? 1 : 0),
-      checklistCounts: stats?.checklist_counts || {},
-    };
-  });
-  const selectedWorkbenchProduct =
-    productEntities.find((product) => product.id === primaryMaterialProduct) || productEntities[0];
-  const selectedWorkbenchInvestor =
-    investorEntities.find((investor) => investor.id === primaryMaterialInvestor) || investorEntities[0];
-  const searchedProductEntities = productEntities.filter((product) =>
-    `${product.name} ${product.code}`.toLowerCase().includes(materialEntitySearch.trim().toLowerCase()) &&
-    (!materialOnlyAttention || product.attentionCount > 0),
-  );
-  const searchedInvestorEntities = investorEntities.filter((investor) =>
-    `${investor.display_name} ${investorTypeLabels[investor.investor_type]} ${investor.products.map((product) => product.name).join(" ")}`
-      .toLowerCase()
-      .includes(materialEntitySearch.trim().toLowerCase()) &&
-    (!materialOnlyAttention || investor.attentionCount > 0),
-  );
-  const relatedWorkbenchInvestors = selectedWorkbenchProduct
-    ? investorEntities
-        .filter((investor) =>
-          investor.product_ids.includes(selectedWorkbenchProduct.id) ||
-          materialRelationStats.has(`${selectedWorkbenchProduct.id}:${investor.id}`),
-        )
-        .map((investor) => {
-          const relation = materialRelationStats.get(`${selectedWorkbenchProduct.id}:${investor.id}`);
-          return {
-            ...investor,
-            commonMaterialCount: relation?.material_count || 0,
-            commonAttentionCount: relation?.attention_count || 0,
-          };
-        })
-    : [];
-  const relatedWorkbenchProducts = selectedWorkbenchInvestor
-    ? productEntities
-        .filter((product) =>
-          selectedWorkbenchInvestor.product_ids.includes(product.id) ||
-          materialRelationStats.has(`${product.id}:${selectedWorkbenchInvestor.id}`),
-        )
-        .map((product) => {
-          const relation = materialRelationStats.get(`${product.id}:${selectedWorkbenchInvestor.id}`);
-          return {
-            ...product,
-            commonMaterialCount: relation?.material_count || 0,
-            commonAttentionCount: relation?.attention_count || 0,
-          };
-        })
-    : [];
-  const selectedRelatedInvestor = relatedWorkbenchInvestors.find((investor) => investor.id === materialInvestor);
-  const selectedRelatedProduct = relatedWorkbenchProducts.find((product) => product.id === materialProduct);
-  const selectedInvestorChecklist = investorMaterialChecklist
-    .filter(
-      (item) =>
-        selectedWorkbenchInvestor &&
-        (!item.investorTypes || item.investorTypes.includes(selectedWorkbenchInvestor.investor_type)) &&
-        (!item.suitabilityClasses ||
-          item.suitabilityClasses.includes(selectedWorkbenchInvestor.suitability_class || "unknown")),
-    )
-    .map((item) => ({
-      ...item,
-      count: selectedWorkbenchInvestor?.checklistCounts[item.key] || 0,
-      documents: filteredMaterials.filter((document) => matchesInvestorChecklist(document, item)),
-    }));
-  const selectedInvestorMissingCount = selectedInvestorChecklist.filter((item) => !item.count).length;
-  const selectedInvestorChecklistDocumentIds = new Set(
-    selectedInvestorChecklist.flatMap((item) => item.documents.map((document) => document.id)),
-  );
-  const selectedInvestorBusinessDocuments = filteredMaterials.filter(
-    (document) => !selectedInvestorChecklistDocumentIds.has(document.id),
-  );
-
-  function resetMaterialFilters() {
-    setMaterialCategory("");
-    setMaterialSource("");
-    setMaterialSensitivity("");
-    setSearch("");
-    setMaterialPage(0);
-  }
-
-  function renderMaterialFilters(includeSubjects: boolean) {
-    const changeFilter = (setter: (value: string) => void) => (value: string) => {
-      setter(value);
-      setMaterialPage(0);
-    };
-    return (
-      <MaterialFilters
-        includeSubjects={includeSubjects}
-        products={products}
-        investors={investors}
-        canReadInvestors={Boolean(perm?.investor_read)}
-        productId={materialProduct}
-        investorId={materialInvestor}
-        category={materialCategory}
-        source={materialSource}
-        sensitivity={materialSensitivity}
-        search={search}
-        onProduct={changeFilter(setMaterialProduct)}
-        onInvestor={changeFilter(setMaterialInvestor)}
-        onCategory={changeFilter(setMaterialCategory)}
-        onSource={changeFilter(setMaterialSource)}
-        onSensitivity={changeFilter(setMaterialSensitivity)}
-        onSearch={changeFilter(setSearch)}
-      />
-    );
-  }
-
-  function renderMaterialTable(relationMode: boolean, documentsOverride?: Doc[]) {
-    const displayedMaterials = documentsOverride ?? filteredMaterials;
-    return (
-      <MaterialTable
-        documents={displayedMaterials}
-        total={documentsOverride?.length ?? filteredMaterialTotal}
-        allCount={materialCounts.all}
-        loading={materialPageState.loading}
-        error={materialPageState.error}
-        relationMode={relationMode}
-        perspective={materialPerspective}
-        productNames={productNames}
-        canDownload={Boolean(perm?.download)}
-        canWrite={Boolean(perm?.write)}
-        paginated={!documentsOverride}
-        page={materialPage}
-        pageSize={materialPageSize}
-        onPreview={(document) => setModal({ kind: "document-preview", document })}
-        onOrganize={(document) => setModal({ kind: "material", document })}
-        onReparse={(document) => void action(() => post(`/documents/${document.id}/reparse`))}
-        onUpload={() => setModal({ kind: "upload" })}
-        onPage={setMaterialPage}
-      />
-    );
-  }
   function openProduct(product: Product) {
     setDetailProductId(product.id);
     setDetailReturnView(view);
@@ -779,9 +435,6 @@ function Workspace({
   function openProductMaterials(product: Product) {
     setMaterialProduct(product.id);
     setMaterialInvestor("");
-    setMaterialPerspective("product");
-    setMaterialSection(perm?.investor_read ? "relations" : "documents");
-    setMaterialPage(0);
     go("upload");
   }
   const detailProduct = displayedProducts.find(product => product.id === detailProductId);
@@ -847,32 +500,19 @@ function Workspace({
           {visibleNav.map((n) => (
             <button
               key={n.id}
-              className={"nav-link " + (view === n.id || (view === "product-detail" && n.id === "product-overview") ? "active" : "")}
+              className={"nav-link " + (activeSection?.id === n.id ? "active" : "")}
               aria-label={n.label}
               title={sidebarCollapsed ? n.label : undefined}
               onClick={() => {
-                if (n.id === "upload") {
-                  setMaterialSection("pending");
-                  setMaterialPerspective("product");
-                  setMaterialEntitySearch("");
-                  setMaterialOnlyAttention(false);
+                if (n.id === "archive") {
                   setMaterialProduct("");
-                  setMaterialInvestor("");
-                  setMaterialCategory("");
-                  setMaterialSource("");
-                  setMaterialSensitivity("");
-                  setMaterialFilter("all");
-                  setMaterialPage(0);
                 }
-                go(n.id);
+                go(n.views[0].id);
               }}
-              aria-current={view === n.id || (view === "product-detail" && n.id === "product-overview") ? "page" : undefined}
+              aria-current={activeSection?.id === n.id ? "page" : undefined}
             >
-              <n.icon size={17} />
+              {(() => { const Icon = sectionIcons[n.id as keyof typeof sectionIcons]; return <Icon size={17} />; })()}
               <span className="nav-link-label">{n.label}</span>
-              {n.id === "exceptions" && pending.length > 0 && (
-                <span className="nav-count">{pending.length}</span>
-              )}
             </button>
           ))}
         </nav>
@@ -928,7 +568,7 @@ function Workspace({
             </button>
             <span>工作空间</span>
             <ChevronRight size={13} />
-            <strong>{view === "product-detail" ? "产品详情" : navigation.find((n) => n.id === view)?.label}</strong>
+            <strong>{view === "product-detail" ? "产品详情" : activeSection?.label}</strong>
           </div>
           <div className="top-actions">
             {!perm?.write && (
@@ -956,7 +596,8 @@ function Workspace({
             </Button>
           </div>
         </header>
-        <main className="page-content" key={managerId + "-" + view}>
+        {manager && perm?.archive && perm?.investor_read && <ProcessingProgress key={managerId} managerId={managerId} onOpenReviews={selection => setModal({ kind: "processing-review", selection })} />}
+        <main className={`page-content${view === "overview" ? " holdings-page-content" : ""}`} key={managerId + "-" + view}>
           {!manager ? (
             <Empty title="暂未分配牌照权限" text="请联系管理员为此账号分配管理人及角色。" />
           ) : (
@@ -967,31 +608,54 @@ function Workspace({
                   当前牌照可查看，不可操作。切换到你所属的牌照后可进行运营处理。
                 </div>
               )}
+              {sectionViews.length > 1 && <nav className="view-tabs workspace-section-tabs" aria-label={`${activeSection?.label}分区`}>
+                {sectionViews.map(item => <button key={item.id} className={view === item.id || (view === "product-detail" && item.id === "products") ? "current" : ""} aria-current={view === item.id || (view === "product-detail" && item.id === "products") ? "page" : undefined} onClick={() => go(item.id)}>{item.label}</button>)}
+              </nav>}
               <ErrorNote error={productsState.error} />
               {view === "overview" && (
                 <OverviewPage
-                  managerId={managerId} revision={revision} canWrite={Boolean(perm?.write)}
-                  products={products} loading={productsState.loading} tasks={tasks}
+                  key={managerId} managerId={managerId} revision={revision}
+                  canWrite={Boolean(perm?.write)}
+                  loading={workbenchState.loading || tasksState.loading} tasks={tasks}
                   summary={summaryState.data} effectiveCheckDate={effectiveCheckDate}
                   progressError={summaryState.error || receiptState.error || receiptState.data?.calendar_error || undefined}
+                  workbench={workbenchState.data} workbenchError={[workbenchState.error, tasksState.error].filter(Boolean).join("；")} onWorkbenchSaved={refresh}
+                  onOpenWorkbench={item => {
+                    if (item.target_type === "product" && item.target_id) {
+                      const product = products.find(value => value.id === item.target_id);
+                      if (product) openProduct(product);
+                    } else if (item.target_type === "mail") { if (item.target_id) setModal({ kind: "mail-followup", mailItemId: item.target_id }); else go("mail"); }
+                    else if (item.target_type === "opening_batch") go("opening");
+                    else if (item.target_type === "business") go("business");
+                    else go("upload");
+                  }}
                   onUpload={() => setModal({ kind: "upload" })}
-                  onCreateProduct={() => setModal({ kind: "product" })}
-                  onCheckDate={setCheckDate} onProducts={() => go("product-overview")}
-                  onSelectProduct={openProduct} onTasks={() => go("exceptions")}
+                  onCheckDate={setCheckDate} onProducts={() => go("products")}
+                  onMore={group => go(group === "missing_materials" ? "opening" : group === "pending_mail" ? "mail" : "calendar")}
                   onOpenTask={task => setModal({ kind: "task", task })}
                 />
               )}
-              {view === "product-overview" && <ProductOverviewPage products={products} loading={productsState.loading} onSelect={openProduct} onMaintain={() => go("products")} />}
+              {view === "calendar" && <>
+                <PageTitle title="运营日历" eyebrow="OPERATIONS CALENDAR" text="按月查看运营事项和产品开放安排。" />
+                <OperationCalendar managerId={managerId} revision={revision} products={products} onProduct={openProduct} />
+              </>}
               {view === "product-detail" && (detailProduct ? <ProductDetailPage key={detailProduct.id}
-                product={detailProduct} managerName={manager.name} isAdmin={Boolean(perm?.admin)} canArchive={Boolean(perm?.archive)}
+                product={detailProduct} managerId={manager.id} managerName={manager.name} isAdmin={Boolean(perm?.admin)} canArchive={Boolean(perm?.archive)} canWrite={Boolean(perm?.write)} documents={docs} revision={revision}
                 audits={auditState.data || []} onBack={() => go(detailReturnView)} onSaved={refresh}
+                canReadInvestors={Boolean(perm?.investor_read)} canDownload={Boolean(perm?.download)} onOpenMail={openOriginalMail}
+                canManageBusiness={Boolean(perm?.investor_write)}
+                onAddShare={() => setModal({ kind: "share", product: detailProduct })}
+                onSchedule={() => setModal({ kind: "schedule", product: detailProduct })}
+                onLifecycle={() => setModal({ kind: "lifecycle", product: detailProduct })}
+                onUpload={() => setModal({ kind: "upload", productId: detailProduct.id })}
+                onBusiness={() => setModal({ kind: "business-matter", productId: detailProduct.id })}
                 onNav={openProductNav} onMaterials={openProductMaterials}
-              /> : <Empty title={productsState.loading ? "正在读取产品…" : "产品不在当前可查看范围"} text="请返回产品总览刷新查看。"><Button onClick={() => go("product-overview")}>返回产品总览</Button></Empty>)}
+              /> : <Empty title={productsState.loading ? "正在读取产品…" : "产品不在当前可查看范围"} text="请返回产品列表刷新查看。"><Button onClick={() => go("products")}>返回产品列表</Button></Empty>)}
               {view === "products" && (
                 <ProductsPage
                   canWrite={Boolean(perm?.write)}
                   canArchive={Boolean(perm?.archive)}
-                  isAdmin={Boolean(perm?.admin)}
+                  canDownload={Boolean(perm?.download)}
                   loading={productsState.loading}
                   pendingProducts={pendingProducts}
                   filings={filings}
@@ -1004,19 +668,47 @@ function Workspace({
                   onCreateProduct={() => setModal({ kind: "product" })}
                   onConfirmCandidate={(candidate, documentId) => setModal({ kind: "product", candidate, documentId })}
                   onCompleteFiling={(id) => void action(() => post(`/product-filings/${id}/complete`))}
-                  onViewNav={openProduct}
+                  onSelect={openProduct}
                   onViewMaterials={(product) => {
                     setMaterialProduct(product.id);
                     setMaterialInvestor("");
-                    setMaterialPerspective("product");
-                    setMaterialSection(perm?.investor_read ? "relations" : "documents");
-                    setMaterialPage(0);
                     go("upload");
                   }}
-                  onUpload={(product) => setModal({ kind: "upload", productId: product.id })}
-                  onAddShare={(product) => setModal({ kind: "share", product })}
-                  onSchedule={(product) => setModal({ kind: "schedule", product })}
-                  onLifecycle={(product) => setModal({ kind: "lifecycle", product })}
+
+                />
+              )}
+              {view === "business" && (
+                <>
+                <BusinessMatterWorkspace
+                  key={managerId}
+                  managerId={managerId}
+                  revision={revision}
+                  products={products}
+                  investors={investors}
+                  canWrite={Boolean(perm?.investor_write)}
+                  canDownload={Boolean(perm?.download)}
+                  onCreate={() => setModal({ kind: "business-matter" })}
+                  onEdit={(matter) => setModal({ kind: "business-matter", matter })}
+                  onChanged={refresh}
+                />
+                <BusinessInvestors managerId={managerId} investors={investors} products={products} revision={revision}
+                  error={investorsState.error} canWrite={Boolean(perm?.investor_write)} canDownload={Boolean(perm?.download)}
+                  onEdit={investor => setModal({ kind: "investor", investor })}
+                  onAccount={(investor, account) => setModal({ kind: "bank-account", investor, account })}
+                  onUpload={investor => setModal({ kind: "upload", investorId: investor.id })}
+                  onMaterials={investor => { setMaterialInvestor(investor.id); setMaterialProduct(""); go("upload"); }}
+                  onOpenMail={openOriginalMail} />
+                </>
+              )}
+              {view === "opening" && (
+                <AccountOpeningWorkspace
+                  key={managerId}
+                  managerId={managerId}
+                  products={products}
+                  investors={investors}
+                  canWrite={Boolean(perm?.write)}
+                  canDownload={Boolean(perm?.download)}
+                  onChanged={refresh}
                 />
               )}
               {view === "nav" && (
@@ -1048,7 +740,7 @@ function Workspace({
                   base={base}
                   mailboxes={boxes}
                   mailboxesError={boxesState.error}
-                  documentsError={docsState.error}
+                  documentsError={[docsState.error, productCandidatesState.error].filter(Boolean).join("；")}
                   revision={revision}
                   canWrite={Boolean(perm?.write)}
                   canManageShares={Boolean(perm?.investor_write)}
@@ -1058,576 +750,32 @@ function Workspace({
                       key={item.id}
                       item={item}
                       canDownload={Boolean(perm?.download)}
+                      canWrite={Boolean(perm?.write)}
+                      revision={revision}
+                      onChanged={refresh}
+                      onOpenProduct={(id) => { setDetailProductId(id); setDetailReturnView("mail"); go("product-detail"); }}
                     />
                   )}
                   onUpload={() => setModal({ kind: "upload" })}
-                  onAction={(item) => setModal({ kind: "mail-action", item })}
+                  onAction={(item) => setModal({ kind: "mail-followup", mailItemId: item.id })}
                   onClassify={(item) => setModal({ kind: "mail-classify", item })}
                   onShareEvent={(item) => setModal({ kind: "share-event", sourceMail: item })}
                   onPositionSnapshot={(item) =>
                     setModal({ kind: "position-snapshot", sourceMail: item })
                   }
+                  onChanged={refresh}
+                  onOpenMail={openOriginalMail}
                 />
               )}
-              {view === "upload" && (
-                <>
-                  <PageTitle
-                    eyebrow="FROM MATERIAL TO DATA"
-                    title="资料中心"
-                    text="先处理需要行动的资料，再从产品或投资者档案查清原件、关系和处理依据。"
-                  >
-                    {perm?.write && (
-                      <Button onClick={() => setModal({ kind: "upload" })}>
-                        <Upload />
-                        上传资料
-                      </Button>
-                    )}
-                    {perm?.investor_write && (
-                      <Button variant="outline" onClick={() => setModal({ kind: "investor" })}>
-                        <Plus />
-                        建立投资者
-                      </Button>
-                    )}
-                  </PageTitle>
-                  <ErrorNote error={docsState.error} />
-                      <div className="view-tabs material-primary-tabs" aria-label="资料中心视图">
-                        <button
-                          className={effectiveMaterialSection === "pending" ? "current" : ""}
-                          onClick={() => {
-                            setMaterialSection("pending");
-                            setMaterialFilter("all");
-                            setMaterialProduct("");
-                            setMaterialInvestor("");
-                            resetMaterialFilters();
-                          }}
-                        >
-                          待处理 <small>{materialCounts.work}</small>
-                        </button>
-                        {perm?.investor_read && (
-                          <button
-                            className={effectiveMaterialSection === "relations" ? "current" : ""}
-                            onClick={() => {
-                              setMaterialSection("relations");
-                              setMaterialFilter("all");
-                              resetMaterialFilters();
-                            }}
-                          >
-                            主体档案
-                          </button>
-                        )}
-                        <button
-                          className={effectiveMaterialSection === "documents" ? "current" : ""}
-                          onClick={() => {
-                            setMaterialSection("documents");
-                            setMaterialFilter("all");
-                            setMaterialProduct("");
-                            setMaterialInvestor("");
-                            resetMaterialFilters();
-                          }}
-                        >
-                          全部资料
-                        </button>
-                        {perm?.investor_read && (
-                          <button
-                            className={effectiveMaterialSection === "shares" ? "current" : ""}
-                            onClick={() => {
-                              setMaterialSection("shares");
-                              setMaterialFilter("all");
-                              setMaterialProduct("");
-                              setMaterialInvestor("");
-                              resetMaterialFilters();
-                            }}
-                          >
-                            份额台账
-                          </button>
-                        )}
-                      </div>
-
-                      {effectiveMaterialSection === "shares" && base && (
-                        <InvestorShareWorkspace
-                          revision={revision}
-                          investors={investors}
-                          products={products}
-                          canDownload={Boolean(perm?.download)}
-                          onOpenMail={openOriginalMail}
-                          investorTypeLabels={investorTypeLabels}
-                          suitabilityClassLabels={suitabilityClassLabels}
-                        />
-                      )}
-
-                      {effectiveMaterialSection === "relations" && (
-                        <section className="material-workbench panel">
-                          <div className="material-workbench-toolbar">
-                            <div className="material-direction" aria-label="关系查看方向">
-                              <button
-                                className={materialPerspective === "product" ? "current" : ""}
-                                onClick={() => {
-                                  setMaterialPerspective("product");
-                                  setMaterialProduct(materialProduct || selectedRelatedProduct?.id || products[0]?.id || "");
-                                  setMaterialInvestor("");
-                                  setMaterialPage(0);
-                                }}
-                              >
-                                按产品
-                              </button>
-                              <button
-                                className={materialPerspective === "investor" ? "current" : ""}
-                                onClick={() => {
-                                  setMaterialPerspective("investor");
-                                  setInvestorDetailTab("suitability");
-                                  setMaterialInvestor(materialInvestor || selectedRelatedInvestor?.id || investors[0]?.id || "");
-                                  setMaterialProduct("");
-                                  setMaterialPage(0);
-                                }}
-                              >
-                                按投资者
-                              </button>
-                            </div>
-                            <div className="search-inline material-entity-search">
-                              <Search size={15} />
-                              <Input
-                                aria-label={materialPerspective === "product" ? "搜索产品" : "搜索投资者"}
-                                placeholder={materialPerspective === "product" ? "搜索产品名称或代码" : "搜索投资者名称或类型"}
-                                value={materialEntitySearch}
-                                onChange={(event) => setMaterialEntitySearch(event.target.value)}
-                              />
-                            </div>
-                            <Button
-                              variant={materialOnlyAttention ? "outline" : "ghost"}
-                              aria-pressed={materialOnlyAttention}
-                              onClick={() => setMaterialOnlyAttention((value) => !value)}
-                            >
-                              {materialOnlyAttention ? "已筛选有待办" : "仅看有待办"}
-                            </Button>
-                          </div>
-
-                          <div className="material-workbench-grid">
-                            <aside className="material-entity-panel">
-                              <div className="material-entity-heading">
-                                <strong>{materialPerspective === "product" ? "产品" : "投资者"}</strong>
-                                <span>{materialPerspective === "product" ? searchedProductEntities.length : searchedInvestorEntities.length} 个主体</span>
-                              </div>
-                              <div className="material-entity-list">
-                                {materialPerspective === "product" ? searchedProductEntities.map((product) => (
-                                  <button
-                                    key={product.id}
-                                    className={selectedWorkbenchProduct?.id === product.id ? "current" : ""}
-                                    onClick={() => {
-                                      setMaterialProduct(product.id);
-                                      setMaterialInvestor("");
-                                      setMaterialPage(0);
-                                    }}
-                                  >
-                                    <span className="material-entity-name"><i />{product.name}</span>
-                                    <small>{product.code}</small>
-                                    <span className="material-entity-counts">
-                                      <small>{product.relationCount} 个关联</small>
-                                      <small>{product.materialCount} 份资料</small>
-                                      <small className={product.attentionCount ? "attention" : ""}>{product.attentionCount} 待处理</small>
-                                    </span>
-                                  </button>
-                                )) : searchedInvestorEntities.map((investor) => (
-                                  <button
-                                    key={investor.id}
-                                    className={selectedWorkbenchInvestor?.id === investor.id ? "current" : ""}
-                                    onClick={() => {
-                                      setMaterialInvestor(investor.id);
-                                      setInvestorDetailTab("suitability");
-                                      setMaterialProduct("");
-                                      setMaterialPage(0);
-                                    }}
-                                  >
-                                    <span className="material-entity-name"><i />{investor.display_name}</span>
-                                    <small>{investorTypeLabels[investor.investor_type]} · {investorStatusLabels[investor.status]}</small>
-                                    <span className="material-entity-counts">
-                                      <small>{investor.relationCount} 个关联</small>
-                                      <small>{investor.materialCount} 份资料</small>
-                                      <small className={investor.attentionCount ? "attention" : ""}>{investor.attentionCount} 待处理</small>
-                                    </span>
-                                  </button>
-                                ))}
-                                {!searchedProductEntities.length && materialPerspective === "product" && (
-                                  <p className="material-list-empty">没有符合条件的产品。</p>
-                                )}
-                                {!searchedInvestorEntities.length && materialPerspective === "investor" && (
-                                  <p className="material-list-empty">没有符合条件的投资者。</p>
-                                )}
-                              </div>
-                            </aside>
-
-                            <div className="material-relation-content">
-                              {(materialPerspective === "product" ? selectedWorkbenchProduct : selectedWorkbenchInvestor) ? (
-                                <>
-                                  <header className="material-subject">
-                                    <div>
-                                      <span>当前{materialPerspective === "product" ? "产品" : "投资者"}</span>
-                                      <h2>{materialPerspective === "product" ? selectedWorkbenchProduct?.name : selectedWorkbenchInvestor?.display_name}</h2>
-                                      <p>
-                                        {materialPerspective === "product"
-                                          ? `${selectedWorkbenchProduct?.code || "产品代码待补"} · 关系与资料仅作运营归档和核对`
-                                          : `${investorTypeLabels[selectedWorkbenchInvestor?.investor_type || "other"]} · ${investorStatusLabels[selectedWorkbenchInvestor?.status || "pending"]} · ${investorSourceLabels[selectedWorkbenchInvestor?.source || "manual"]}`}
-                                      </p>
-                                    </div>
-                                    <div className="material-subject-side">
-                                      {perm?.write && materialPerspective === "product" && selectedWorkbenchProduct && (
-                                        <Button onClick={() => setModal({ kind: "upload", productId: selectedWorkbenchProduct.id })}>
-                                          <Upload size={14} />
-                                          上传到该产品
-                                        </Button>
-                                      )}
-                                      {perm?.write && materialPerspective === "investor" && selectedWorkbenchInvestor && (
-                                        <Button onClick={() => setModal({ kind: "upload", investorId: selectedWorkbenchInvestor.id })}>
-                                          <Upload size={14} />
-                                          上传到该投资者
-                                        </Button>
-                                      )}
-                                      {materialPerspective === "investor" && selectedWorkbenchInvestor && perm?.investor_write && (
-                                        <Button variant="outline" onClick={() => setModal({ kind: "investor", investor: selectedWorkbenchInvestor })}>编辑投资者</Button>
-                                      )}
-                                      <div className="material-subject-stats">
-                                        <div><span>{materialPerspective === "product" ? "关联投资者" : "待补资料"}</span><strong>{materialPerspective === "product" ? selectedWorkbenchProduct?.relationCount : selectedInvestorMissingCount}</strong></div>
-                                        <div><span>资料</span><strong>{materialPerspective === "product" ? selectedWorkbenchProduct?.materialCount : selectedWorkbenchInvestor?.materialCount}</strong></div>
-                                        <div className="attention"><span>待处理</span><strong>{materialPerspective === "product" ? selectedWorkbenchProduct?.attentionCount : selectedWorkbenchInvestor?.attentionCount}</strong></div>
-                                      </div>
-                                    </div>
-                                  </header>
-
-                                  {materialPerspective === "investor" && (
-                                    <nav className="investor-detail-tabs" aria-label="投资者资料分区">
-                                      {([
-                                        ["suitability", "资料清单"],
-                                        ["business", "产品业务"],
-                                        ["accounts", "账户信息"],
-                                        ["basic", "基本信息"],
-                                      ] as [InvestorDetailTab, string][]).map(([tab, label]) => (
-                                        <button
-                                          key={tab}
-                                          className={investorDetailTab === tab ? "current" : ""}
-                                          onClick={() => {
-                                            setInvestorDetailTab(tab);
-                                            if (tab !== "business") setMaterialProduct("");
-                                            setMaterialPage(0);
-                                          }}
-                                        >
-                                          {label}
-                                        </button>
-                                      ))}
-                                    </nav>
-                                  )}
-
-                                  {(materialPerspective === "product" || investorDetailTab === "business") && (
-                                  <section className="material-relations">
-                                    <div className="material-section-heading">
-                                      <strong>关联{materialPerspective === "product" ? "投资者" : "产品"}</strong>
-                                      <span>选择后只看双方共同资料</span>
-                                    </div>
-                                    <div className="material-relation-list">
-                                      {materialPerspective === "product" ? relatedWorkbenchInvestors.map((investor) => (
-                                        <button
-                                          key={investor.id}
-                                          className={materialInvestor === investor.id ? "current" : ""}
-                                          onClick={() => {
-                                            setMaterialInvestor(materialInvestor === investor.id ? "" : investor.id);
-                                            setMaterialPage(0);
-                                          }}
-                                        >
-                                          <strong>{investor.display_name}</strong>
-                                          <small>{investorTypeLabels[investor.investor_type]} · {investorStatusLabels[investor.status]}</small>
-                                          <span><small>{investor.commonMaterialCount} 份资料</small><small className={investor.commonAttentionCount ? "attention" : ""}>{investor.commonAttentionCount ? `待处理 ${investor.commonAttentionCount}` : investor.commonMaterialCount ? "暂无待处理" : "尚无共同资料"}</small></span>
-                                        </button>
-                                      )) : relatedWorkbenchProducts.map((product) => (
-                                        <button
-                                          key={product.id}
-                                          className={materialProduct === product.id ? "current" : ""}
-                                          onClick={() => {
-                                            setMaterialProduct(materialProduct === product.id ? "" : product.id);
-                                            setMaterialPage(0);
-                                          }}
-                                        >
-                                          <strong>{product.name}</strong>
-                                          <small>{product.code}</small>
-                                          <span><small>{product.commonMaterialCount} 份资料</small><small className={product.commonAttentionCount ? "attention" : ""}>{product.commonAttentionCount ? `待处理 ${product.commonAttentionCount}` : product.commonMaterialCount ? "暂无待处理" : "尚无共同资料"}</small></span>
-                                        </button>
-                                      ))}
-                                      {materialPerspective === "product" && !relatedWorkbenchInvestors.length && <p className="material-list-empty">该产品尚未关联投资者。</p>}
-                                      {materialPerspective === "investor" && !relatedWorkbenchProducts.length && <p className="material-list-empty">该投资者尚未关联产品。</p>}
-                                    </div>
-                                  </section>
-                                  )}
-
-                                  {materialPerspective === "investor" && investorDetailTab === "basic" && selectedWorkbenchInvestor && (
-                                    <section className="investor-profile-section">
-                                      <div className="investor-profile-heading">
-                                        <div>
-                                          <strong>投资者基础信息</strong>
-                                          <span>主体身份与适当性分类分别记录</span>
-                                        </div>
-                                        <Status state={selectedWorkbenchInvestor.status} text={investorStatusLabels[selectedWorkbenchInvestor.status]} />
-                                      </div>
-                                      <dl className="investor-field-grid">
-                                        <div><dt>主体类型</dt><dd>{investorTypeLabels[selectedWorkbenchInvestor.investor_type]}</dd></div>
-                                        <div><dt>适当性类型</dt><dd>{suitabilityClassLabels[selectedWorkbenchInvestor.suitability_class || "unknown"]}</dd></div>
-                                        <div><dt>证件类型</dt><dd>{selectedWorkbenchInvestor.certificate_type || "待补充"}</dd></div>
-                                        <div><dt>证件号码</dt><dd>{selectedWorkbenchInvestor.certificate_number_masked || "待补充"}</dd></div>
-                                        <div><dt>证件有效期</dt><dd>{selectedWorkbenchInvestor.certificate_valid_until || "待补充"}</dd></div>
-                                        <div><dt>国籍／注册地</dt><dd>{selectedWorkbenchInvestor.nationality_or_region || "待补充"}</dd></div>
-                                        <div><dt>联系邮箱</dt><dd>{selectedWorkbenchInvestor.contact_email || "待补充"}</dd></div>
-                                        <div><dt>联系电话</dt><dd>{selectedWorkbenchInvestor.contact_phone || "待补充"}</dd></div>
-                                      </dl>
-                                      {selectedWorkbenchInvestor.notes && (
-                                        <div className="investor-profile-note">
-                                          <span>档案备注</span>
-                                          <p>{selectedWorkbenchInvestor.notes}</p>
-                                        </div>
-                                      )}
-                                      <div className="investor-related-products">
-                                        <div className="material-section-heading">
-                                          <div>
-                                            <strong>关联产品</strong>
-                                            <span>{relatedWorkbenchProducts.length} 只 · 仅按持仓、已确认交易或管理员核实建立</span>
-                                          </div>
-                                          {perm?.admin && (
-                                            <Button variant="outline" onClick={() => setModal({ kind: "investor", investor: selectedWorkbenchInvestor })}>
-                                              修正关联
-                                            </Button>
-                                          )}
-                                        </div>
-                                        <div className="investor-product-chips">
-                                          {relatedWorkbenchProducts.map((product) => (
-                                            <button
-                                              key={product.id}
-                                              onClick={() => {
-                                                setInvestorDetailTab("business");
-                                                setMaterialProduct(product.id);
-                                                setMaterialPage(0);
-                                              }}
-                                            >
-                                              <strong>{product.name}</strong>
-                                              <small>{product.code} · {
-                                                materialRelationStats.get(`${product.id}:${selectedWorkbenchInvestor.id}`)?.holding_status === "active"
-                                                  ? "当前持有"
-                                                  : materialRelationStats.get(`${product.id}:${selectedWorkbenchInvestor.id}`)?.holding_status === "historical"
-                                                    ? "历史投资"
-                                                    : "管理员确认"
-                                              }</small>
-                                            </button>
-                                          ))}
-                                          {!relatedWorkbenchProducts.length && <span className="material-list-empty">尚未关联产品</span>}
-                                        </div>
-                                      </div>
-                                    </section>
-                                  )}
-
-                                  {materialPerspective === "investor" && investorDetailTab === "suitability" && selectedWorkbenchInvestor && (
-                                    <section className="investor-material-workspace">
-                                      <div className="investor-material-scope">
-                                        <div>
-                                          <strong>资料适用范围</strong>
-                                          <span>按主体通用材料与具体产品业务材料分组查看</span>
-                                        </div>
-                                        <select
-                                          aria-label="资料适用范围"
-                                          value={investorMaterialScope}
-                                          onChange={(event) => setInvestorMaterialScope(event.target.value as "all" | "general" | "business")}
-                                        >
-                                          <option value="all">全部范围</option>
-                                          <option value="general">主体通用材料</option>
-                                          <option value="business">具体产品与业务材料</option>
-                                        </select>
-                                      </div>
-
-                                      {investorMaterialScope !== "business" && (
-                                        <div className="investor-material-group">
-                                          <h3>主体通用材料</h3>
-                                          <div className="investor-material-list">
-                                            {selectedInvestorChecklist.map((item) => {
-                                              const document = item.documents[0];
-                                              return (
-                                                <article key={item.key}>
-                                                  <div>
-                                                    <strong>{item.label}</strong>
-                                                    <p>{document
-                                                      ? `${document.title || document.filename}${item.count > 1 ? ` 等 ${item.count} 份` : ""}`
-                                                      : item.count
-                                                        ? `已归档 ${item.count} 份，当前分页未显示原件`
-                                                        : "尚未归档该项材料"}</p>
-                                                  </div>
-                                                  <span className={`material-availability ${item.count ? "archived" : "missing"}`}>
-                                                    {item.count ? "已归档" : "缺失"}
-                                                  </span>
-                                                  <div className="investor-material-actions">
-                                                    {document && perm?.download ? (
-                                                      <button onClick={() => setModal({ kind: "document-preview", document })}>查看 <ArrowRight size={13} /></button>
-                                                    ) : item.count ? (
-                                                      <button onClick={() => {
-                                                        setMaterialSection("documents");
-                                                        setMaterialInvestor(selectedWorkbenchInvestor.id);
-                                                        setSearch(item.patterns[0] || item.label);
-                                                        setMaterialPage(0);
-                                                      }}>查找 <ArrowRight size={13} /></button>
-                                                    ) : perm?.write ? (
-                                                      <button onClick={() => setModal({ kind: "upload", investorId: selectedWorkbenchInvestor.id })}>补充 <ArrowRight size={13} /></button>
-                                                    ) : <small>无操作权限</small>}
-                                                  </div>
-                                                </article>
-                                              );
-                                            })}
-                                          </div>
-                                        </div>
-                                      )}
-
-                                      {investorMaterialScope !== "general" && (
-                                        <div className="investor-material-group">
-                                          <h3>具体产品与业务材料</h3>
-                                          <div className="investor-material-list">
-                                            {selectedInvestorBusinessDocuments.map((document) => (
-                                              <article key={document.id}>
-                                                <div>
-                                                  <strong>{document.title || document.metadata_json.subject || document.filename}</strong>
-                                                  <p>{[
-                                                    document.products?.map((product) => product.name).join("、"),
-                                                    materialCategoryLabel(materialCategoryOf(document)),
-                                                    document.business_date || timestamp(document.received_at),
-                                                  ].filter(Boolean).join(" · ")}</p>
-                                                </div>
-                                                <span className={`material-availability ${document.material_status === "organized" ? "viewable" : "attention"}`}>
-                                                  {document.material_status === "organized" ? "可查看" : "待整理"}
-                                                </span>
-                                                <div className="investor-material-actions">
-                                                  {perm?.download && (
-                                                    <button onClick={() => setModal({ kind: "document-preview", document })}>查看 <ArrowRight size={13} /></button>
-                                                  )}
-                                                  {perm?.write && document.material_status !== "organized" && (
-                                                    <button onClick={() => setModal({ kind: "material", document })}>处理 <ArrowRight size={13} /></button>
-                                                  )}
-                                                  {!perm?.download && !perm?.write && <small>无操作权限</small>}
-                                                </div>
-                                              </article>
-                                            ))}
-                                            {!selectedInvestorBusinessDocuments.length && (
-                                              <div className="investor-material-empty">当前没有其他产品或业务资料</div>
-                                            )}
-                                          </div>
-                                        </div>
-                                      )}
-
-                                      {filteredMaterialTotal > materialPageSize && (
-                                        <div className="table-footer material-pagination investor-material-pagination">
-                                          <span>第 {materialPage * materialPageSize + 1}–{Math.min((materialPage + 1) * materialPageSize, filteredMaterialTotal)} 条，共 {filteredMaterialTotal} 条</span>
-                                          <div className="row-actions">
-                                            <Button variant="outline" disabled={materialPage === 0 || materialPageState.loading} onClick={() => setMaterialPage((page) => Math.max(0, page - 1))}>上一页</Button>
-                                            <Button variant="outline" disabled={(materialPage + 1) * materialPageSize >= filteredMaterialTotal || materialPageState.loading} onClick={() => setMaterialPage((page) => page + 1)}>下一页</Button>
-                                          </div>
-                                        </div>
-                                      )}
-                                      <div className="investor-material-note">
-                                        <CircleAlert size={16} />
-                                        <p>清单按当前主体分类生成；“已归档”表示原件存在，“可查看”表示可以打开原件，业务核验结果仍需单独记录。</p>
-                                      </div>
-                                    </section>
-                                  )}
-
-                                  {materialPerspective === "investor" && investorDetailTab === "accounts" && selectedWorkbenchInvestor && (
-                                    <section className="investor-profile-section">
-                                      <div className="investor-profile-heading">
-                                        <div>
-                                          <strong>银行账户</strong>
-                                          <span>一个投资者可以登记多个账户，并可指定关联产品</span>
-                                        </div>
-                                        <div className="row-actions">
-                                          <Button variant="ghost" onClick={() => setMaterialSection("shares")}>查看份额台账</Button>
-                                          {perm?.investor_write && (
-                                            <Button variant="outline" onClick={() => setModal({ kind: "bank-account", investor: selectedWorkbenchInvestor })}>
-                                              <Plus size={14} />新增账户
-                                            </Button>
-                                          )}
-                                        </div>
-                                      </div>
-                                      {selectedWorkbenchInvestor.bank_accounts?.length ? (
-                                        <div className="investor-account-list">
-                                          {selectedWorkbenchInvestor.bank_accounts.map((account) => (
-                                            <div key={account.id}>
-                                              <span><strong>{account.account_name}</strong><small>{account.status === "active" ? "有效" : "已停用"}</small></span>
-                                              <p>{account.account_number_masked}</p>
-                                              <small>{account.bank_name} · {account.branch_name || "开户行待补充"} · {account.currency}</small>
-                                              {perm?.investor_write && <Button variant="ghost" onClick={() => setModal({ kind: "bank-account", investor: selectedWorkbenchInvestor, account })}>编辑账户</Button>}
-                                            </div>
-                                          ))}
-                                        </div>
-                                      ) : (
-                                        <Empty title="暂无银行账户信息" text="账户字段将在录入后脱敏显示；账户证明原件继续归档在投资者资料中。">
-                                          {perm?.investor_write && <Button variant="outline" onClick={() => setModal({ kind: "bank-account", investor: selectedWorkbenchInvestor })}><Plus size={14} />新增账户</Button>}
-                                        </Empty>
-                                      )}
-                                    </section>
-                                  )}
-
-                                  {(materialPerspective === "product" || (investorDetailTab === "business" && selectedRelatedProduct)) && (
-                                  <>
-                                  <div className="material-scope">
-                                    <span>当前范围</span>
-                                    <strong>{materialPerspective === "product" ? selectedWorkbenchProduct?.name : selectedWorkbenchInvestor?.display_name}</strong>
-                                    {(selectedRelatedInvestor || selectedRelatedProduct) && <ArrowRight size={13} />}
-                                    {(selectedRelatedInvestor || selectedRelatedProduct) && <strong>{selectedRelatedInvestor?.display_name || selectedRelatedProduct?.name}</strong>}
-                                    <b>
-                                      {materialPerspective === "investor"
-                                        ? "产品业务资料 " + filteredMaterialTotal
-                                        : selectedRelatedInvestor
-                                          ? "共同资料 " + filteredMaterialTotal
-                                          : "全部资料 " + filteredMaterialTotal}
-                                    </b>
-                                    {(selectedRelatedInvestor || selectedRelatedProduct) && (
-                                      <button onClick={() => {
-                                        if (materialPerspective === "product") setMaterialInvestor("");
-                                        else setMaterialProduct("");
-                                        setMaterialPage(0);
-                                      }}>清除关联 <X size={12} /></button>
-                                    )}
-                                  </div>
-                                  {materialPerspective === "product" && renderMaterialFilters(false)}
-                                  <div className="material-table-wrap">
-                                    {renderMaterialTable(true)}
-                                  </div>
-                                  </>
-                                  )}
-                                  {materialPerspective === "investor" && investorDetailTab === "business" && !selectedRelatedProduct && (
-                                    <Empty title="请选择关联产品" text="选择上方产品后查看该投资者与产品之间的合同、认申购、赎回和其他共同资料。" />
-                                  )}
-                                </>
-                              ) : (
-                                <Empty
-                                  title={materialPerspective === "product" ? "尚未建立产品" : "尚未建立投资者"}
-                                  text={materialPerspective === "product" ? "先在产品台账建立产品后再关联资料。" : "建立投资者后即可查看其产品和共同资料。"}
-                                >
-                                  {materialPerspective === "investor" && perm?.investor_write && <Button variant="outline" onClick={() => setModal({ kind: "investor" })}><Plus />建立投资者</Button>}
-                                </Empty>
-                              )}
-                            </div>
-                          </div>
-                        </section>
-                      )}
-
-                      {(effectiveMaterialSection === "documents" || effectiveMaterialSection === "pending") && (
-                        <section className="panel material-center-panel material-flat-panel">
-                          <div className="list-tools material-list-heading">
-                            <div>
-                              <h2>{effectiveMaterialSection === "pending" ? "需要处理的资料" : "全部资料"}</h2>
-                              <p>{effectiveMaterialSection === "pending" ? "集中处理尚未整理、等待解析或需要人工判断的原件。" : "按主体、类别、来源和敏感级别查询归档资料。"}</p>
-                            </div>
-                            {renderMaterialFilters(effectiveMaterialSection === "documents")}
-                          </div>
-                          {renderMaterialTable(false)}
-                        </section>
-                      )}
-
-                      {effectiveMaterialSection === "relations" && (
-                        <div className="callout material-permission-note">
-                          <ShieldCheck size={18} />
-                          <p>投资者及其关联资料只向本牌照有权限的运营、管理员及合规角色开放；主体档案中的“暂无待处理”仅表示当前没有未整理或解析中的原件，不代表业务已经核验完成。</p>
-                        </div>
-                      )}
-                </>
-              )}
+              {view === "upload" && <ArchivePage
+                key={managerId} managerId={managerId} revision={revision} products={products} investors={investors}
+                productId={materialProduct} onProduct={setMaterialProduct}
+                investorId={materialInvestor} onInvestor={setMaterialInvestor}
+                canWrite={Boolean(perm?.write)} canManageInvestors={Boolean(perm?.investor_write)} canDownload={Boolean(perm?.download)}
+                onUpload={productId => setModal({ kind: "upload", productId })}
+                onPreview={document => setModal({ kind: "document-preview", document })}
+                onReview={document => setModal({ kind: "material-review", document })}
+              />}
               {view === "exceptions" && (
                 <ExceptionsPage
                   canWrite={Boolean(perm?.write)}
@@ -1718,10 +866,10 @@ function Workspace({
       <Dialog
         open={!!modal}
         onOpenChange={(open) => {
-          if (!open) setModal(null);
+          if (!open && !uploadBusy) setModal(null);
         }}
       >
-        <DialogContent className={`live-dialog ${modal?.kind === "mail-detail" ? "mail-detail-dialog" : ""} ${modal?.kind === "document-preview" ? "document-preview-dialog" : ""}`}>
+        <DialogContent showCloseButton={!uploadBusy} className={`live-dialog ${modal?.kind === "task" && ["parse", "validation", "conflict"].includes(modal.task.kind) ? "nav-review-dialog" : ""} ${["mail-detail", "mail-followup", "material-review"].includes(modal?.kind || "") ? "mail-detail-dialog" : ""} ${modal?.kind === "document-preview" ? "document-preview-dialog" : ""}`}>
           <DialogHeader>
             <DialogTitle>
               {
@@ -1735,8 +883,10 @@ function Workspace({
                     : modal?.kind === "upload" && modal.investorId
                       ? "上传到投资者"
                       : "上传资料",
-                  material: "整理资料",
+                  "business-matter": modal?.kind === "business-matter" && modal.matter ? "编辑业务事项" : "新建业务事项",
                   "document-preview": "查看归档原件",
+                  "material-review": "资料归属与核验",
+                  "mail-followup": "处理跟进事项",
                   investor: modal?.kind === "investor" && modal.investor ? "整理投资者" : "建立投资者",
                   "bank-account": modal?.kind === "bank-account" && modal.account ? "编辑银行账户" : "新增银行账户",
                   "share-event": "整理份额信息",
@@ -1748,6 +898,7 @@ function Workspace({
                   lifecycle: "产品生命周期",
                   member: "成员授权",
                   task: "异常详情",
+                  "processing-review": "后台处理 · 核对清单",
                   "task-mail-disposition": modal?.kind === "task-mail-disposition"
                     ? { notification: "设为仅作通知", duplicate: "标记重复邮件", void: "标记误发或作废" }[modal.disposition]
                     : "处理邮件异常",
@@ -1770,14 +921,17 @@ function Workspace({
                 : `${manager?.name || "账号设置"} · 所有操作均会留痕`}
             </DialogDescription>
           </DialogHeader>
+          {modal?.kind === "processing-review" && <ProcessingReviews key={`${managerId}:${modal.selection.day}:${modal.selection.stage}`} managerId={managerId} selection={modal.selection} revision={revision} canDownload={Boolean(perm?.download)} onOpenTask={task => setModal({ kind: "task", task })} onOpenExceptions={() => { setModal(null); go("exceptions"); }} />}
           {modal?.kind === "mail-detail" && (
-            <MailDetailView key={modal.item.id} item={modal.item} canDownload={Boolean(perm?.download)} />
+            <MailDetailView key={modal.item.id} item={modal.item} canDownload={Boolean(perm?.download)} canWrite={Boolean(perm?.write)} revision={revision} onChanged={refresh} />
           )}
+          {modal?.kind === "material-review" && <MaterialReview document={modal.document} products={products} investors={investors} canDownload={Boolean(perm?.download)} done={done} />}
+          {modal?.kind === "mail-followup" && <MailFollowup key={`${managerId}:${modal.mailItemId}`} managerId={managerId} mailItemId={modal.mailItemId} revision={revision} products={products} investors={investors} canWrite={Boolean(perm?.write)} canManageInvestors={Boolean(perm?.investor_write)} canDownload={Boolean(perm?.download)} onSaved={refresh} onOpenMail={() => openOriginalMail(modal.mailItemId)} />}
           {modal?.kind === "document-preview" && (
             <div className="document-preview">
               <div className="document-preview-head">
                 <div>
-                  <strong>{modal.document.title || modal.document.metadata_json.subject || modal.document.filename}</strong>
+                  <strong>{modal.document.canonical_name || modal.document.title || modal.document.metadata_json.subject || modal.document.filename}</strong>
                   <span>{modal.document.filename} · {(modal.document.size / 1024).toFixed(1)} KB</span>
                 </div>
                 {perm?.download && (
@@ -1786,12 +940,7 @@ function Workspace({
                   </a>
                 )}
               </div>
-              <iframe
-                key={modal.document.id}
-                title={`预览 ${modal.document.filename}`}
-                src={`/api/documents/${modal.document.id}/preview`}
-                sandbox=""
-              />
+              <DocumentPreview document={modal.document} title={`预览 ${modal.document.filename}`} />
             </div>
           )}
           {modal?.kind === "product" && (
@@ -1827,11 +976,22 @@ function Workspace({
               investors={investors}
               initialProductId={modal.productId}
               initialInvestorId={modal.investorId}
-              done={done}
+              onSaved={refresh}
+              onBusyChange={setUploadBusy}
+              done={() => setModal(null)}
             />
           )}
-          {modal?.kind === "material" && (
-            <MaterialForm document={modal.document} products={products} investors={investors} done={done} />
+          {modal?.kind === "business-matter" && (
+            <BusinessMatterForm
+              managerId={managerId}
+              products={products}
+              investors={investors}
+              matter={modal.matter}
+              initialProductId={modal.productId}
+              initialInvestorId={modal.investorId}
+              sourceDocumentId={modal.documentId}
+              done={done}
+            />
           )}
           {modal?.kind === "investor" && (
             <InvestorForm managerId={managerId} investor={modal.investor} products={products} documents={docs} done={done} />
@@ -1985,8 +1145,8 @@ function Workspace({
                 <br />
                 {modal.item.title}
               </p>
-              <Field label="处理结果" hint="填写实际完成的动作或核查结论，将与邮件原件一同留痕。">
-                <textarea name="reason" required maxLength={2000} rows={5} />
+              <Field label="备注（选填）" hint="操作人和处理时间会自动记录。">
+                <textarea name="reason" maxLength={2000} rows={5} />
               </Field>
               {perm?.download && (
                 <a className="text-link" href={`/api/documents/${modal.item.document_id}/download`}>
@@ -2013,6 +1173,7 @@ function Workspace({
                 <select name="category" defaultValue="other">
                   <option value="nav_valuation">净值 / 估值</option>
                   <option value="futures_settlement">期货结算</option>
+                  <option value="virtual_nav">虚拟净值 / 业绩报酬估算</option>
                   <option value="reconciliation_data">对账 / 数据包</option>
                   <option value="risk_monitoring">风险 / 投监</option>
                   <option value="contract_seal">合同 / 用印</option>
@@ -2113,16 +1274,18 @@ function Workspace({
           {modal?.kind === "task" && manager && (
             <TaskDetail
               key={modal.task.id + modal.task.revision}
-              task={tasks.find((t) => t.id === modal.task.id) || modal.task}
+              task={tasks.find((t) => t.id === modal.task.id && t.revision >= modal.task.revision) || modal.task}
               manager={manager}
               documents={docs}
               done={done}
-              onComplete={(task) => setModal({ kind: "nav", task })}
+              products={products}
+              suggestedDate={suggestedDate}
               onUpload={() => setModal({ kind: "upload" })}
               onOpenMail={openOriginalMail}
               onMailDisposition={(task, disposition) =>
                 setModal({ kind: "task-mail-disposition", task, disposition })
               }
+              onConfirmCandidate={(candidate, documentId) => setModal({ kind: "product", candidate, documentId })}
             />
           )}
         </DialogContent>
@@ -2135,36 +1298,52 @@ function TaskDetail({
   task,
   manager,
   done,
-  onComplete,
+  products,
+  suggestedDate,
   onUpload,
   onOpenMail,
   onMailDisposition,
   documents,
+  onConfirmCandidate,
 }: {
   documents: Doc[];
   task: Task;
   manager: Manager;
   done: () => void;
-  onComplete: (t: Task) => void;
+  products: Product[];
+  suggestedDate?: string;
   onUpload: () => void;
   onOpenMail: (itemId: string) => void;
   onMailDisposition: (task: Task, disposition: "notification" | "duplicate" | "void") => void;
+  onConfirmCandidate: (candidate: Candidate, documentId: string) => void;
 }) {
+  const [editing, setEditing] = useState(false);
+  const sourceIds = [...new Set([task.payload.document_id, ...task.candidates.map(candidate => candidate.document_id)].filter((id): id is string => Boolean(id)))];
+  const sourceDocuments = sourceIds.map(id => ({ id, filename: documents.find(document => document.id === id)?.filename || "净值来源材料" }));
+  const isNavReview = ["parse", "validation", "conflict"].includes(task.kind);
   const [error, setError] = useState(""),
     [selected, setSelected] = useState(""),
     [reversal, setReversal] = useState(false);
   const canProcess = manager.permissions.member,
     canWrite = manager.permissions.write;
+  const registrationCandidate = task.payload.next_action === "register_product"
+    ? task.payload.errors?.find(error => error.candidate)?.candidate : undefined;
+  if (task.payload.valuation_product_id) return <ValuationPanel productId={task.payload.valuation_product_id} initialDate={task.valuation_date || undefined} revision={task.revision} canWrite={canWrite} onOpenMail={onOpenMail} onSaved={done} />;
+  if (task.kind === "archive_extraction" && task.payload.extraction_job_id) return <ArchiveExtractionPanel jobId={task.payload.extraction_job_id} canWrite={manager.permissions.write && manager.permissions.investor_write} canDownload={manager.permissions.download} onUpdated={done} />;
+  if (task.payload.position_change_id) return <PositionChangePanel managerId={manager.id} changeId={task.payload.position_change_id} revision={task.revision} canWrite={manager.permissions.investor_write && manager.permissions.write} canDownload={manager.permissions.download} onOpenMail={onOpenMail} onCompleted={done} />;
   return (
     <div className="task-detail">
       <div className="task-context">
         <Status state={task.status} />
-        <strong>{taskLabel(task.kind)}</strong>
+        <strong>{taskLabel(task.kind, task.payload)}</strong>
         <span>
           {task.product_name} · {task.valuation_date || "待核对日期"}
         </span>
         <small>当前牌照成员均可直接处理，提交时记录实际账号。</small>
       </div>
+      <div className={isNavReview ? "nav-review-layout" : ""}>
+      {isNavReview && <EvidencePreview documents={sourceDocuments} canDownload={manager.permissions.archive && manager.permissions.download} />}
+      <div className="nav-review-controls">
       <ErrorNote error={error} />
       {task.payload.errors?.map((e, i) => (
         <p key={i} className="parse-error">
@@ -2173,6 +1352,16 @@ function TaskDetail({
       ))}
       {task.payload.error && <p className="parse-error">{task.payload.error}</p>}
       {task.payload.message && <p className="parse-error">{task.payload.message}</p>}
+      {registrationCandidate && task.status !== "resolved" && (
+        <div className="candidate-card">
+          <strong>{registrationCandidate.product_name}</strong>
+          <p>{registrationCandidate.product_code} · 份额：{registrationCandidate.share_class || "待核对"}</p>
+          <p className="inline-note">已收到估值表，产品尚未建档。核对后加入产品，同产品历史材料将自动继续解析。</p>
+          {canWrite && manager.permissions.archive && task.payload.document_id && (
+            <Button onClick={() => onConfirmCandidate(registrationCandidate, task.payload.document_id!)}>核对并加入产品</Button>
+          )}
+        </div>
+      )}
       {task.mail_item_id && manager.permissions.archive &&
         (task.mail_item_category !== "investor_redemption" || manager.permissions.investor_read) && (
           <Button variant="outline" onClick={() => onOpenMail(task.mail_item_id!)}>
@@ -2276,10 +1465,11 @@ function TaskDetail({
           )}
           {task.kind === "investor_share" && (
             <div className="investor-share-task">
+              {task.payload.document_id && <PositionImportPanel key={task.payload.document_id} managerId={manager.id} documentId={task.payload.document_id} revision={task.revision} canWrite={manager.permissions.investor_write && manager.permissions.write} canDownload={manager.permissions.download} onOpenMail={onOpenMail} />}
               <div className="investor-share-task-grid">
                 <div><span>投资者</span><strong>{task.investor_name || "待识别"}</strong></div>
                 <div><span>产品</span><strong>{task.product_name}</strong></div>
-                <div><span>异常原因</span><strong>{task.payload.reason === "position_difference" ? "托管快照差异" : task.payload.missing_mail ? "缺少邮件依据" : "确认字段不完整"}</strong></div>
+                <div><span>异常原因</span><strong>{task.payload.message || (task.payload.reason === "position_difference" ? "托管快照差异" : task.payload.missing_mail ? "缺少邮件依据" : "确认字段不完整")}</strong></div>
                 <div><span>业务日期</span><strong>{task.valuation_date || task.payload.as_of_date || "待补充"}</strong></div>
               </div>
               {task.investor_share_event && (
@@ -2321,10 +1511,10 @@ function TaskDetail({
               )}
             </div>
           )}
-          {canProcess && ["parse", "validation"].includes(task.kind) && (
+          {canProcess && !registrationCandidate && ["parse", "validation"].includes(task.kind) && (
             <div className="row-actions">
-              <Button variant="outline" onClick={() => onComplete(task)}>
-                人工补齐并核对材料
+              <Button variant="outline" onClick={() => setEditing(value => !value)}>
+                {editing ? "收起补录" : "在此补齐净值"}
               </Button>
               {task.payload.document_id && (
                 <Button
@@ -2343,6 +1533,7 @@ function TaskDetail({
               )}
             </div>
           )}
+          {editing && canProcess && <NavForm key={task.id + task.revision} managerId={manager.id} products={products} task={task} suggestedDate={suggestedDate} done={done} />}
           {task.kind === "missing" && (
             <>
               <p className="inline-note">
@@ -2375,6 +1566,7 @@ function TaskDetail({
           )}
         </>
       )}
+      </div></div>
     </div>
   );
 }

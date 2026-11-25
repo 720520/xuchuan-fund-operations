@@ -172,6 +172,8 @@ def main():
                     share.id,
                     {"product_id": product.id, "name": share_name},
                 )
+            from app.product_candidates import requeue_product_sources
+            requeue_product_sources(db, actors[manager_id], product)
     engine.dispose()
     print(f"已写入产品：{created} 个；新增份额：{shares_created} 个")
 

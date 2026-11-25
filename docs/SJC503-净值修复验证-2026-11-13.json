@@ -1,0 +1,44 @@
+{
+  "product": "SJC503",
+  "effective_nav": [
+    {
+      "valuation_date": "2026-11-09",
+      "unit_nav": 1,
+      "source": "valuation_table",
+      "revision": 1
+    },
+    {
+      "valuation_date": "2026-11-10",
+      "unit_nav": 0.9999,
+      "source": "valuation_table",
+      "revision": 1
+    },
+    {
+      "valuation_date": "2026-11-11",
+      "unit_nav": 0.9999,
+      "source": "valuation_table",
+      "revision": 1
+    },
+    {
+      "valuation_date": "2026-11-12",
+      "unit_nav": 0.9999,
+      "source": "valuation_table",
+      "revision": 1
+    }
+  ],
+  "new_effective_rows": 3,
+  "removed_or_overwritten_effective_rows": 0,
+  "invalid_files": [
+    {
+      "filename": "SJC503_吉余紫荆低波稳利私募证券投资基金_资产估值表_20261106_4级.xls",
+      "status": "needs_review",
+      "error": "缺少必需汇总项：负债合计"
+    },
+    {
+      "filename": "SJC503_吉余紫荆低波稳利私募证券投资基金_资产估值表_20261106.xls",
+      "status": "needs_review",
+      "error": "缺少必需汇总项：负债合计"
+    }
+  ],
+  "duplicate_nav_scopes": 0
+}

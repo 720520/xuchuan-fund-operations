@@ -14,6 +14,9 @@ from .models import (
     InvestorShareEvent,
     MailItem,
     Product,
+    PositionChange,
+    PositionChangeDocument,
+    PositionChangeMatter,
     ShareClass,
 )
 
@@ -168,7 +171,7 @@ def share_event_result(db, event):
     }
 
 
-def share_ledger_result(db, investor, product_id=None):
+def share_ledger_result(db, investor, product_id=None, *, statement_positions_only=False):
     event_query = select(InvestorShareEvent).where(
         InvestorShareEvent.investor_id == investor.id
     )
@@ -183,9 +186,10 @@ def share_ledger_result(db, investor, product_id=None):
     events = list(
         db.scalars(
             event_query.order_by(
-                InvestorShareEvent.effective_date.desc(),
-                InvestorShareEvent.confirmation_date.desc(),
+                InvestorShareEvent.effective_date.desc().nulls_last(),
+                InvestorShareEvent.confirmation_date.desc().nulls_last(),
                 InvestorShareEvent.created_at.desc(),
+                InvestorShareEvent.id.desc(),
             )
         )
     )
@@ -194,6 +198,7 @@ def share_ledger_result(db, investor, product_id=None):
             snapshot_query.order_by(
                 InvestorPositionSnapshot.as_of_date.desc(),
                 InvestorPositionSnapshot.created_at.desc(),
+                InvestorPositionSnapshot.id.desc(),
             )
         )
     )
@@ -206,7 +211,20 @@ def share_ledger_result(db, investor, product_id=None):
             snapshot
         )
     position_rows = []
-    for key in sorted(set(events_by_position) | set(snapshots_by_position)):
+    reviewed_exits = list(db.scalars(select(PositionChange).where(
+        PositionChange.investor_id == investor.id,
+        PositionChange.manager_id == investor.manager_id,
+        PositionChange.status == "completed",
+        PositionChange.business_type == "redemption",
+        PositionChange.missing_reason == "redeemed",
+        PositionChange.missing_key.is_not(None),
+    ).order_by(PositionChange.completed_at.desc(), PositionChange.id.desc())))
+    # Product holdings list is defined by statement rows. Confirmations may
+    # reconcile those rows, but contracts and event-only classes cannot add rows.
+    keys = set(snapshots_by_position)
+    if not statement_positions_only:
+        keys |= set(events_by_position)
+    for key in sorted(keys, key=lambda key: (key[0], key[1] or "")):
         linked_product = db.get(Product, key[0])
         linked_share = db.get(ShareClass, key[1]) if key[1] else None
         position = calculate_current_position(
@@ -227,6 +245,32 @@ def share_ledger_result(db, investor, product_id=None):
         difference = (
             snapshot.units - comparable_balance if comparable_balance is not None else None
         )
+        reviewed_exit = None
+        for review in reviewed_exits:
+            if (not snapshot or review.before_snapshot_id != snapshot.id
+                    or (review.product_id, review.share_id) != key
+                    or not review.confirmation_date
+                    or (latest_event and event_date(latest_event) >= review.confirmation_date)):
+                continue
+            documents = list(db.scalars(select(Document).join(
+                PositionChangeDocument, PositionChangeDocument.document_id == Document.id,
+            ).where(PositionChangeDocument.change_id == review.id,
+                    PositionChangeDocument.method != "rejected")))
+            if not documents:
+                continue
+            reviewed_exit = {
+                "change_id": review.id, "confirmation_date": review.confirmation_date,
+                "document_ids": [doc.id for doc in documents],
+                "mail_item_ids": list(db.scalars(select(MailItem.id).where(
+                    MailItem.manager_id == investor.manager_id,
+                    MailItem.document_id.in_([doc.parent_id or doc.id for doc in documents]),
+                ))),
+                "matter_ids": list(db.scalars(select(PositionChangeMatter.matter_id).where(
+                    PositionChangeMatter.change_id == review.id,
+                    PositionChangeMatter.rejected.is_(False),
+                ))),
+            }
+            break
         position_rows.append(
             {
                 "product_id": key[0],
@@ -242,6 +286,8 @@ def share_ledger_result(db, investor, product_id=None):
                 "current_units": str(position.units) if position.units is not None else None,
                 "current_as_of_date": position.as_of_date,
                 "current_source": position.source,
+                # The reviewed conclusion is separate from immutable statement balances.
+                "reviewed_exit": reviewed_exit,
             }
         )
     return {

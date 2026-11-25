@@ -101,7 +101,7 @@ export function ExceptionsPage({
                         ? task.payload.stage === "followup"
                           ? "持续缺件 · 请核查托管补发"
                           : "净值材料迟到"
-                        : taskLabel(task.kind)}
+                        : taskLabel(task.kind, task.payload)}
                     </strong>
                     <small className="block-sub">
                       {task.payload.errors?.[0]?.reason ||

@@ -1,10 +1,24 @@
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
-TABLES = ("documents", "nav_records", "audit_events")
+TABLES = (
+    "valuation_snapshots",
+    "documents",
+    "nav_records",
+    "nav_sources",
+    "audit_events",
+    "material_versions",
+    "business_matter_timeline",
+    "business_matter_packages",
+    "mail_attachment_decisions",
+    "account_opening_packages",
+    "opening_folder_exports",
+    "custodian_feedback",
+)
 
 
 def install_guards(connection):
     """DB-level defence, not WORM storage or protection against DB superusers."""
+    existing = set(inspect(connection).get_table_names())
     if connection.dialect.name == "postgresql":
         connection.execute(
             text(
@@ -12,6 +26,8 @@ def install_guards(connection):
             )
         )
         for table in TABLES:
+            if table not in existing:
+                continue
             connection.execute(
                 text(
                     f"CREATE TRIGGER {table}_immutable BEFORE UPDATE OR DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION reject_evidence_mutation()"
@@ -19,6 +35,8 @@ def install_guards(connection):
             )
     elif connection.dialect.name == "sqlite":
         for table in TABLES:
+            if table not in existing:
+                continue
             for action in ("UPDATE", "DELETE"):
                 connection.execute(
                     text(

@@ -23,6 +23,7 @@ from .models import (
 from .parsing import business_date, numeric, parse
 from .security import audit
 from .storage import read_verified
+from .nav_reconciliation import attach_source, consolidate, differences, observation, input_values
 
 
 def validate_nav(values):
@@ -68,6 +69,8 @@ def add_nav(
     document=None,
     row_key=None,
     manual=False,
+    valuation_source=False,
+    parser_version=None,
 ):
     # Serialize candidates and effective pointer per share. PostgreSQL lock is the production guarantee.
     db.scalar(select(ShareClass).where(ShareClass.id == share.id).with_for_update())
@@ -84,6 +87,10 @@ def add_nav(
         )
         if prior:
             return prior
+    # Valuation summaries only fill empty dates; never replace an existing
+    # published or manually selected value, even when a source arrives late.
+    if valuation_source and db.get(EffectiveNav, (share.id, values["valuation_date"])):
+        return None
     validation = validate_nav(values)
     if values.get("currency") and values["currency"] != product.currency:
         validation.append(
@@ -127,7 +134,7 @@ def add_nav(
         accumulated_nav=values.get("accumulated_nav"),
         net_assets=values.get("net_assets"),
         total_shares=values.get("total_shares"),
-        source="manual" if not document or manual else document.source,
+        source="valuation_table" if valuation_source else "manual" if not document or manual else document.source,
         document_id=document.id if document else None,
         actor_id=actor.id if actor else None,
         row_key=row_key,
@@ -141,59 +148,33 @@ def add_nav(
     )
     db.add(nav)
     db.flush()
+    attach_source(db, nav, nav.document_id, nav.row_key, parser_version=parser_version)
     effective = db.get(EffectiveNav, (share.id, nav.valuation_date))
     if validation:
-        open_issue(
-            db,
-            manager_id,
-            "validation",
-            f"validation:{nav.id}",
-            {"record_ids": [nav.id], "errors": validation},
-            product.id,
-            share.id,
-            nav.valuation_date,
-        )
-    elif effective:
-        old = db.get(NavRecord, effective.record_id)
-        fields = ["unit_nav", "accumulated_nav", "net_assets", "total_shares"]
-
-        def as_decimal(value):
-            return Decimal(value) if value is not None else None
-
-        if (
-            any(
-                as_decimal(getattr(old, key)) != as_decimal(getattr(nav, key))
-                for key in fields
-            )
-            or old.reported_metrics != nav.reported_metrics
-        ):
-            candidates = list(
-                db.scalars(
-                    select(NavRecord.id).where(
-                        NavRecord.share_id == share.id,
-                        NavRecord.valuation_date == nav.valuation_date,
-                    )
-                )
-            )
-            open_issue(
-                db,
-                manager_id,
-                "conflict",
-                f"conflict:{share.id}:{nav.valuation_date}",
-                {"record_ids": candidates},
-                product.id,
-                share.id,
-                nav.valuation_date,
-            )
+        open_issue(db, manager_id, "validation", f"validation:{nav.id}",
+                   {"record_ids": [nav.id], "errors": validation},
+                   product.id, share.id, nav.valuation_date)
     else:
-        db.add(
-            EffectiveNav(
-                manager_id=manager_id,
-                share_id=share.id,
-                valuation_date=nav.valuation_date,
-                record_id=nav.id,
-            )
-        )
+        issue = db.scalar(select(ExceptionTask).where(
+            ExceptionTask.manager_id == manager_id,
+            ExceptionTask.dedup_key == f"conflict:{share.id}:{nav.valuation_date}"))
+        records = [db.get(NavRecord, effective.record_id), nav] if effective else [nav]
+        if issue and issue.status != "resolved":
+            records.extend(db.scalars(select(NavRecord).where(
+                NavRecord.id.in_(issue.payload.get("record_ids", [])),
+                NavRecord.manager_id == manager_id, NavRecord.share_id == share.id,
+                NavRecord.valuation_date == nav.valuation_date)))
+        records = list({r.id: r for r in records if r}.values())
+        result = consolidate(db, records, effective, issue if issue and issue.status != "resolved" else None, actor)
+        if result["status"] == "conflict":
+            open_issue(db, manager_id, "conflict", f"conflict:{share.id}:{nav.valuation_date}",
+                       {"record_ids": [r.id for r in records], "fields": result["fields"],
+                        **({"reason": result["reason"], "message": {
+                            "valuation_version_changed": "估值版本尚未确认或已变化，请核对后采用；现有有效值保持不变",
+                            "valuation_source_stopped": "估值来源已停止处理，请核对原件状态",
+                            "valuation_summary_difference": "净值资料与已采用估值表的汇总数据不同，请核对差异字段",
+                        }.get(result["reason"], "净值来源需核对，现有有效值保持不变")} if result.get("reason") else {})},
+                       product.id, share.id, nav.valuation_date)
     audit(
         db,
         actor,
@@ -302,6 +283,17 @@ def organize_completed_nav_documents(db, limit=500):
 
 
 def process_document(db, settings, document, actor=None):
+    from .valuations import processing_allowed
+    if not processing_allowed(db, document):
+        job = db.scalar(select(ParseJob).where(ParseJob.document_id == document.id))
+        if job and job.status in {'queued', 'processing'}:
+            job.status, job.updated_at = 'skipped', now()
+            job.result = {**(job.result or {}), 'skip_reason': '来源已停止处理或排队人员权限已变化'}
+        return job
+    from .valuation_parser import is_valuation_file
+    if is_valuation_file(document.filename):
+        from .valuations import process_valuation_document
+        return process_valuation_document(db, settings, document, actor, retry=True)
     job = db.scalar(
         select(ParseJob).where(ParseJob.document_id == document.id).with_for_update()
     )
@@ -337,6 +329,10 @@ def process_document(db, settings, document, actor=None):
             "errors": [{"reason": str(exc)[:300]}],
             "parser_version": "explicit-header-v2",
         }
+    if result.get('reference', {}).get('kind') == 'virtual_nav' and not result['errors']:
+        from .nav_reference import organize_reference
+        organize_reference(db, document, job, result['reference'], actor)
+        return job
     imported = []
     for item in result["records"]:
         query = select(Product).where(Product.manager_id == document.manager_id)
@@ -369,6 +365,7 @@ def process_document(db, settings, document, actor=None):
                     "row": item["row_key"],
                     "reason": "产品未建档或名称不唯一，需人工确认产品归属",
                     "candidate": item,
+                    "code": "product_missing",
                 }
             )
             continue
@@ -400,41 +397,37 @@ def process_document(db, settings, document, actor=None):
             shares = [s for s in shares if s.name == item["share_class"]]
         if len(shares) != 1:
             result["errors"].append(
-                {"row": item["row_key"], "reason": "份额无法唯一识别，需先维护产品份额"}
+                {"row": item["row_key"], "reason": "份额无法唯一识别，需先维护产品份额",
+                 "code": "share_missing" if not shares else "share_ambiguous", "candidate": item}
             )
             continue
-        # Cumulative-history attachments repeat earlier rows on every delivery.
-        # Reuse an identical canonical record instead of creating thousands of
-        # duplicate candidates; a changed value still becomes a new conflict.
-        def same_number(left, right):
-            return (Decimal(left) if left is not None else None) == (
-                Decimal(right) if right is not None else None
-            )
-
-        identical = next(
-            (
-                prior
-                for prior in db.scalars(
-                    select(NavRecord).where(
-                        NavRecord.manager_id == document.manager_id,
-                        NavRecord.product_id == product.id,
-                        NavRecord.share_id == shares[0].id,
-                        NavRecord.valuation_date == item["valuation_date"],
-                    )
-                )
-                if all(
-                    same_number(getattr(prior, field), item.get(field))
-                    for field in [
-                        "unit_nav",
-                        "accumulated_nav",
-                        "net_assets",
-                        "total_shares",
-                    ]
-                )
-            ),
-            None,
-        )
+        # Exact repeats reuse the observation but retain this document and row as evidence.
+        db.scalar(select(ShareClass).where(ShareClass.id == shares[0].id).with_for_update())
+        identical = next((prior for prior in db.scalars(select(NavRecord).where(
+            NavRecord.manager_id == document.manager_id, NavRecord.product_id == product.id,
+            NavRecord.share_id == shares[0].id, NavRecord.valuation_date == item["valuation_date"],
+            NavRecord.source.notin_(["consolidated", "valuation_table"])))
+            if observation(prior) == input_values(item) and not prior.validation
+            and (not item.get("currency") or item["currency"] == product.currency)), None)
         if identical:
+            attach_source(db, identical, document.id, item["row_key"], item, result.get("parser_version"))
+            effective = db.get(EffectiveNav, (shares[0].id, item["valuation_date"]))
+            if effective:
+                selected = db.get(NavRecord, effective.record_id)
+                # Repeated old versions must not reopen an explicitly resolved conflict.
+                issue = db.scalar(select(ExceptionTask).where(
+                    ExceptionTask.manager_id == document.manager_id,
+                    ExceptionTask.dedup_key == f"conflict:{shares[0].id}:{item['valuation_date']}",
+                    ExceptionTask.status != "resolved"))
+                candidates = [selected, identical]
+                if issue:
+                    candidates.extend(db.scalars(select(NavRecord).where(
+                        NavRecord.id.in_(issue.payload.get("record_ids", [])),
+                        NavRecord.manager_id == document.manager_id,
+                        NavRecord.share_id == shares[0].id,
+                        NavRecord.valuation_date == item["valuation_date"])))
+                if not differences(candidates):
+                    consolidate(db, candidates, effective, issue, actor)
             imported.append(identical.id)
             continue
         nav = add_nav(

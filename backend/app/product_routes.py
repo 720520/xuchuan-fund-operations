@@ -49,6 +49,7 @@ def register_product_routes(
     manager_permission,
     get_product,
     local_now,
+    get_document,
 ):
     row = serialize
 
@@ -75,6 +76,8 @@ def register_product_routes(
     ):
         require(session, actor, manager_id, "write")
         p = build_product(session, manager_id, data)
+        from .product_candidates import requeue_product_sources
+        requeue_product_sources(session, actor, p, get_document)
         audit(session, actor, manager_id, "product.created", p.id, data.model_dump())
         return row(p)
 
@@ -137,6 +140,8 @@ def register_product_routes(
             shares=filing.shares,
         )
         product = build_product(session, filing.manager_id, data)
+        from .product_candidates import requeue_product_sources
+        requeue_product_sources(session, actor, product, get_document)
         filing.status = "completed"
         filing.product_id = product.id
         filing.completed_at = now()
@@ -326,6 +331,11 @@ def register_product_routes(
             raise HTTPException(404, "产品不存在")
         require(session, actor, product.manager_id, "admin")
         values = data.model_dump(mode="json", exclude={"revision", "reason"})
+        # Custody-only edits must not clear retired scheduling fields.
+        schedule_fields = {"next_open_date", "opening_kind", "materials_due_at", "opening_note"}
+        if not schedule_fields.intersection(data.model_fields_set):
+            for field in schedule_fields:
+                values.pop(field, None)
         if data.materials_due_at:
             values["materials_due_at"] = data.materials_due_at.isoformat(timespec="minutes")
         before = {key: getattr(product, key) for key in values}
@@ -393,6 +403,8 @@ def register_product_routes(
         s = ShareClass(manager_id=p.manager_id, product_id=p.id, name=data.name)
         session.add(s)
         session.flush()
+        from .product_candidates import requeue_product_sources
+        requeue_product_sources(session, actor, p, get_document)
         audit(
             session,
             actor,

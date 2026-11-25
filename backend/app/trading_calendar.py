@@ -97,3 +97,10 @@ def expected_on(product, valuation_day: date) -> bool:
     anchor = valuation_day + timedelta(days=(product.weekday - valuation_day.weekday()) % 7)
     target = anchor if is_trading_day(anchor) else previous_trading_day(anchor)
     return target == valuation_day
+
+
+def is_workday(day: date) -> bool:
+    """Statutory workday, including published weekend make-up days."""
+    if day.year not in PUBLIC_HOLIDAYS or day.year not in MAKEUP_WORKDAYS:
+        raise CalendarUnavailable(f"工作日日历未覆盖 {day.year} 年，请更新日历后继续自动检查")
+    return is_makeup_workday(day) or (day.weekday() < 5 and not public_holiday(day))

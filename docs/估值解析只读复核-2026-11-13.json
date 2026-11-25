@@ -1,0 +1,21 @@
+{
+  "parser_version": "citics-ledger:2",
+  "files": 355,
+  "outcomes": {
+    "passed": 353,
+    "parse_error": 2
+  },
+  "failures": [
+    {
+      "document_id": "45eb460e-4769-4e6b-add9-3e4dee5b1d65",
+      "filename": "SJC503_吉余紫荆低波稳利私募证券投资基金_资产估值表_20261106.xls",
+      "error": "缺少必需汇总项：负债合计"
+    },
+    {
+      "document_id": "6e317d80-d70a-4a77-9a4e-22785cbe887f",
+      "filename": "SJC503_吉余紫荆低波稳利私募证券投资基金_资产估值表_20261106_4级.xls",
+      "error": "缺少必需汇总项：负债合计"
+    }
+  ],
+  "changed_successes": []
+}

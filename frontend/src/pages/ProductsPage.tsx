@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { ProductCards } from "../components/product-cards";
 import { Plus, Search } from "lucide-react";
 
 import {
@@ -22,7 +24,7 @@ import {
 } from "../components/ui/table";
 
 export type PendingProduct = {
-  document: Doc;
+  document: Pick<Doc, "id" | "filename" | "source">;
   candidate: Candidate;
   sourceCount: number;
   nameVariants: string[];
@@ -31,7 +33,7 @@ export type PendingProduct = {
 type Props = {
   canWrite: boolean;
   canArchive: boolean;
-  isAdmin: boolean;
+  canDownload: boolean;
   loading: boolean;
   pendingProducts: PendingProduct[];
   filings: ProductFiling[];
@@ -44,22 +46,20 @@ type Props = {
   onCreateProduct: () => void;
   onConfirmCandidate: (candidate: Candidate, documentId: string) => void;
   onCompleteFiling: (id: string) => void;
-  onViewNav: (product: Product) => void;
+  onSelect: (product: Product) => void;
   onViewMaterials: (product: Product) => void;
-  onUpload: (product: Product) => void;
-  onAddShare: (product: Product) => void;
-  onSchedule: (product: Product) => void;
-  onLifecycle: (product: Product) => void;
+
 };
 
 export function ProductsPage(props: Props) {
+  const [layout, setLayout] = useState("cards");
   const activeFilings = props.filings.filter((filing) => filing.status === "in_progress");
   const visibleProducts = props.products.filter((product) =>
     (product.name + product.code).includes(props.search),
   );
   return (
     <>
-      <PageTitle eyebrow="YOUR FUND UNIVERSE" title="台账维护" text="每只产品、每类份额，都有清晰的归属。">
+      <PageTitle eyebrow="YOUR FUND UNIVERSE" title="产品" text="查看净值与资料，进入产品详情维护份额和运营安排。">
         {props.canWrite && <div className="row-actions"><Button variant="outline" onClick={props.onCreateFiling}>新建产品备案</Button><Button onClick={props.onCreateProduct}><Plus />人工创建产品</Button></div>}
       </PageTitle>
 
@@ -84,7 +84,7 @@ export function ProductsPage(props: Props) {
 
       {activeFilings.length > 0 && (
         <section className="panel">
-          <div className="panel-head"><div><h2>进行中的产品备案</h2><p>第一阶段记录拟设产品；完整备案节点后续补充。</p></div><span className="muted">{activeFilings.length} 项</span></div>
+          <div className="panel-head"><div><h2>进行中的产品备案</h2><p>记录拟设产品，备案结束后转入正式台账。</p></div><span className="muted">{activeFilings.length} 项</span></div>
           <Table>
             <TableHeader><TableRow>{["拟设产品", "份额类别", "状态", "创建时间", "操作"].map((label) => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader>
             <TableBody>
@@ -98,9 +98,10 @@ export function ProductsPage(props: Props) {
         <div className="list-tools">
           <div className="search-inline"><Search size={16} /><Input aria-label="搜索产品" placeholder="搜索产品名称或代码" value={props.search} onChange={(event) => props.onSearch(event.target.value)} /></div>
           <label className="check-line compact-check"><input type="checkbox" checked={props.showHidden} onChange={(event) => props.onShowHidden(event.target.checked)} />显示已清算及已归档</label>
-          <span className="muted">{props.products.length} 只产品{props.showHidden && ` · 已清算/归档 ${props.products.filter((product) => ["liquidated", "archived"].includes(product.lifecycle_status)).length}`}</span>
+          <div className="product-layout-switch" aria-label="产品展示方式"><button aria-pressed={layout === "cards"} onClick={() => setLayout("cards")}>卡片</button><button aria-pressed={layout === "table"} onClick={() => setLayout("table")}>表格</button></div>
+          <span className="muted">{visibleProducts.length} 只产品{props.showHidden && ` · 已清算/归档 ${props.products.filter((product) => ["liquidated", "archived"].includes(product.lifecycle_status)).length}`}</span>
         </div>
-        {props.products.length ? (
+        {visibleProducts.length ? (layout === "cards" ? <ProductCards products={visibleProducts} onSelect={props.onSelect} canDownload={props.canDownload} /> :
           <Table>
             <TableHeader><TableRow>{["产品名称", "生命周期", "份额类别", "发送频率", "接收截止", "策略 / 币种", "操作"].map((label) => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader>
             <TableBody>
@@ -114,18 +115,15 @@ export function ProductsPage(props: Props) {
                   <TableCell>{product.frequency === "daily" ? "15:00" : product.cutoff}</TableCell>
                   <TableCell>{product.strategy || "未填写"}<small className="block-sub">{product.currency}</small></TableCell>
                   <TableCell><div className="row-actions">
-                    <Button variant="ghost" onClick={() => props.onViewNav(product)}>查看</Button>
+                    <Button variant="ghost" onClick={() => props.onSelect(product)}>查看</Button>
                     {props.canArchive && <Button variant="ghost" onClick={() => props.onViewMaterials(product)}>资料</Button>}
-                    {props.canWrite && <Button variant="ghost" onClick={() => props.onUpload(product)}>上传资料</Button>}
-                    {props.canWrite && <Button variant="ghost" onClick={() => props.onAddShare(product)} disabled={closed}>增加份额</Button>}
-                    {props.isAdmin && <Button variant="ghost" onClick={() => props.onSchedule(product)} disabled={closed}>应收设置</Button>}
-                    {props.isAdmin && <Button variant="ghost" onClick={() => props.onLifecycle(product)}>变更状态</Button>}
+
                   </div></TableCell>
                 </TableRow>;
               })}
             </TableBody>
           </Table>
-        ) : <Empty title={props.loading ? "正在读取产品…" : "暂无产品"} text="可人工创建、从邮件候选确认，或在产品备案结束后转入。" />}
+        ) : <Empty title={props.loading ? "正在读取产品…" : props.search ? "没有匹配的产品" : "暂无产品"} text="可人工创建、从邮件候选确认，或在产品备案结束后转入。" />}
         <div className="table-footer"><span>产品代码在同一管理人内唯一</span><span>份额独立核对 · 管理人隔离</span></div>
       </section>
     </>

@@ -8,6 +8,9 @@ RUN npm run build
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
+RUN sed -i 's/Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends unrar poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 xuchuan && useradd --uid 10001 --gid 10001 --no-create-home xuchuan
 COPY backend/requirements.lock /tmp/requirements.lock
 RUN pip install --no-cache-dir -r /tmp/requirements.lock

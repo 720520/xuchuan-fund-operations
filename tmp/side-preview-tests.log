@@ -1,0 +1,296 @@
+
+> xuchuan-operations@0.1.0 test
+> node --test --experimental-strip-types tests/*.test.mjs
+
+TAP version 13
+# Subtest: 开户清单按可用、待确认、缺失和过期稳定分组
+ok 1 - 开户清单按可用、待确认、缺失和过期稳定分组
+  ---
+  duration_ms: 1.997364
+  type: 'test'
+  ...
+# Subtest: 只有未冻结的必需项阻断资料包，补件可限定请求项
+ok 2 - 只有未冻结的必需项阻断资料包，补件可限定请求项
+  ---
+  duration_ms: 0.310013
+  type: 'test'
+  ...
+# Subtest: 业务事项使用稳定的类型、状态和证据文案
+ok 3 - 业务事项使用稳定的类型、状态和证据文案
+  ---
+  duration_ms: 0.977111
+  type: 'test'
+  ...
+# Subtest: large monetary decimal strings remain exact
+ok 4 - large monetary decimal strings remain exact
+  ---
+  duration_ms: 15.544355
+  type: 'test'
+  ...
+# Subtest: NAV rounding and carry do not use floats
+ok 5 - NAV rounding and carry do not use floats
+  ---
+  duration_ms: 0.250938
+  type: 'test'
+  ...
+# Subtest: negative values and unknown values are distinct
+ok 6 - negative values and unknown values are distinct
+  ---
+  duration_ms: 0.1114
+  type: 'test'
+  ...
+# Subtest: 全部赎回移入无份额，旧持仓不再使其留在有份额列表
+ok 7 - 全部赎回移入无份额，旧持仓不再使其留在有份额列表
+  ---
+  duration_ms: 1.38507
+  type: 'test'
+  ...
+# Subtest: 明确零余额归入无份额，未知及存在差异的余额继续保留待核实
+ok 8 - 明确零余额归入无份额，未知及存在差异的余额继续保留待核实
+  ---
+  duration_ms: 0.27529
+  type: 'test'
+  ...
+# Subtest: 历史非零份额和部分赎回仍留在有份额中，不因新表未列示而清仓
+ok 9 - 历史非零份额和部分赎回仍留在有份额中，不因新表未列示而清仓
+  ---
+  duration_ms: 0.17073
+  type: 'test'
+  ...
+# Subtest: 没有可靠余额时不将累计变动或旧快照兜底为余额
+ok 10 - 没有可靠余额时不将累计变动或旧快照兜底为余额
+  ---
+  duration_ms: 0.323513
+  type: 'test'
+  ...
+# Subtest: 零份额是有效余额；未知差异不等于一致
+ok 11 - 零份额是有效余额；未知差异不等于一致
+  ---
+  duration_ms: 0.232955
+  type: 'test'
+  ...
+# Subtest: 旧日期余额不冒充产品最新持仓
+ok 12 - 旧日期余额不冒充产品最新持仓
+  ---
+  duration_ms: 0.147697
+  type: 'test'
+  ...
+# Subtest: 已核实全部赎回展示零份额与确认日期，不再提示历史余额待核实
+ok 13 - 已核实全部赎回展示零份额与确认日期，不再提示历史余额待核实
+  ---
+  duration_ms: 0.27715
+  type: 'test'
+  ...
+# Subtest: 证据排除待确认、作废和已被替代的事件，并按实际业务日期排序
+ok 14 - 证据排除待确认、作废和已被替代的事件，并按实际业务日期排序
+  ---
+  duration_ms: 7.820363
+  type: 'test'
+  ...
+# Subtest: 同日明细精确合计，排除历史和未知记录，保留实际差额
+ok 15 - 同日明细精确合计，排除历史和未知记录，保留实际差额
+  ---
+  duration_ms: 1.292232
+  type: 'test'
+  ...
+# Subtest: 同日合计使用赎回核对结论，不将旧快照余额再次计入
+ok 16 - 同日合计使用赎回核对结论，不将旧快照余额再次计入
+  ---
+  duration_ms: 0.742215
+  type: 'test'
+  ...
+# Subtest: 修改分类保留正在跟进的事项，已归档邮件不重新生成待办
+ok 17 - 修改分类保留正在跟进的事项，已归档邮件不重新生成待办
+  ---
+  duration_ms: 2.244489
+  type: 'test'
+  ...
+# Subtest: 净值分类使用接收方式，归档不借用会停止解析的分类方式
+ok 18 - 净值分类使用接收方式，归档不借用会停止解析的分类方式
+  ---
+  duration_ms: 0.314165
+  type: 'test'
+  ...
+# Subtest: 附件分流批量确认固定附件与事项双方 revision
+ok 19 - 附件分流批量确认固定附件与事项双方 revision
+  ---
+  duration_ms: 1.721797
+  type: 'test'
+  ...
+# Subtest: 附件分流展示稳定的分类与状态文案
+ok 20 - 附件分流展示稳定的分类与状态文案
+  ---
+  duration_ms: 0.266346
+  type: 'test'
+  ...
+# Subtest: 第201个附件的候选不依赖最近100笔业务预加载，使用候选携带的revision
+ok 21 - 第201个附件的候选不依赖最近100笔业务预加载，使用候选携带的revision
+  ---
+  duration_ms: 0.239526
+  type: 'test'
+  ...
+# Subtest: 远程改选业务缓存不被当前候选替换，只有当前页勾选附件进入批量提交
+ok 22 - 远程改选业务缓存不被当前候选替换，只有当前页勾选附件进入批量提交
+  ---
+  duration_ms: 0.622353
+  type: 'test'
+  ...
+# Subtest: 批量结果和预检等级使用稳定、可核对的文案
+ok 23 - 批量结果和预检等级使用稳定、可核对的文案
+  ---
+  duration_ms: 1.03347
+  type: 'test'
+  ...
+# Subtest: 资料版本状态使用稳定中文标签和视觉等级
+ok 24 - 资料版本状态使用稳定中文标签和视觉等级
+  ---
+  duration_ms: 0.851129
+  type: 'test'
+  ...
+# Subtest: 赎回默认日期按上海日期，跨 UTC 日界仍正确
+ok 25 - 赎回默认日期按上海日期，跨 UTC 日界仍正确
+  ---
+  duration_ms: 33.078498
+  type: 'test'
+  ...
+# Subtest: 开放规则与顺延日期向用户说明依据
+ok 26 - 开放规则与顺延日期向用户说明依据
+  ---
+  duration_ms: 0.208955
+  type: 'test'
+  ...
+# Subtest: 无确认依据不根据份额方向预填交易；保持十进制精度
+ok 27 - 无确认依据不根据份额方向预填交易；保持十进制精度
+  ---
+  duration_ms: 1.263722
+  type: 'test'
+  ...
+# Subtest: 新关联确认单只补未手动修改字段，移除依据撤销未核实的预填
+ok 28 - 新关联确认单只补未手动修改字段，移除依据撤销未核实的预填
+  ---
+  duration_ms: 0.850085
+  type: 'test'
+  ...
+# Subtest: 缺失记录保留事实摘要，结论选填，非交易不提交预填日期
+ok 29 - 缺失记录保留事实摘要，结论选填，非交易不提交预填日期
+  ---
+  duration_ms: 0.598434
+  type: 'test'
+  ...
+# Subtest: 未列示事项不将持仓日期当作确认日期，已保存或识别日期优先
+ok 30 - 未列示事项不将持仓日期当作确认日期，已保存或识别日期优先
+  ---
+  duration_ms: 0.358999
+  type: 'test'
+  ...
+# Subtest: 申赎必须根据确认单填写份额金额，零金额允许，不用持仓差额补填
+ok 31 - 申赎必须根据确认单填写份额金额，零金额允许，不用持仓差额补填
+  ---
+  duration_ms: 0.224548
+  type: 'test'
+  ...
+# Subtest: 恢复多份依据中的已选确认单，只带入所选单据的日期和数值
+ok 32 - 恢复多份依据中的已选确认单，只带入所选单据的日期和数值
+  ---
+  duration_ms: 0.2387
+  type: 'test'
+  ...
+# Subtest: 已办结的全部赎回摘要不再提示余额待核实
+ok 33 - 已办结的全部赎回摘要不再提示余额待核实
+  ---
+  duration_ms: 0.188477
+  type: 'test'
+  ...
+# Subtest: 表格确认函自动带入本笔交易份额、金额、日期及TA编号，保留人工编辑
+ok 34 - 表格确认函自动带入本笔交易份额、金额、日期及TA编号，保留人工编辑
+  ---
+  duration_ms: 0.20415
+  type: 'test'
+  ...
+# Subtest: product cards use only the explicit total without summing A/B
+ok 35 - product cards use only the explicit total without summing A/B
+  ---
+  duration_ms: 1.959469
+  type: 'test'
+  ...
+# Subtest: missing or ambiguous total never falls back to another class
+ok 36 - missing or ambiguous total never falls back to another class
+  ---
+  duration_ms: 0.272804
+  type: 'test'
+  ...
+# Subtest: custodian links only allow safe HTTPS navigation
+ok 37 - custodian links only allow safe HTTPS navigation
+  ---
+  duration_ms: 0.269478
+  type: 'test'
+  ...
+# Subtest: share count uses same-day evidence and preserves zero without borrowing A/B
+ok 38 - share count uses same-day evidence and preserves zero without borrowing A/B
+  ---
+  duration_ms: 0.249627
+  type: 'test'
+  ...
+# Subtest: 较慢的旧搜索即使忽略取消，也不会覆盖较新的查询结果
+ok 39 - 较慢的旧搜索即使忽略取消，也不会覆盖较新的查询结果
+  ---
+  duration_ms: 5.958688
+  type: 'test'
+  ...
+# Subtest: 离开查询后的迟到错误不覆盖新页面，当前请求错误仍可展示
+ok 40 - 离开查询后的迟到错误不覆盖新页面，当前请求错误仍可展示
+  ---
+  duration_ms: 1.53835
+  type: 'test'
+  ...
+# Subtest: missing amounts stay missing and signs/scales are explicit
+ok 41 - missing amounts stay missing and signs/scales are explicit
+  ---
+  duration_ms: 11.832426
+  type: 'test'
+  ...
+# Subtest: holding pages filter before pagination and clamp when product changes
+ok 42 - holding pages filter before pagination and clamp when product changes
+  ---
+  duration_ms: 0.30635
+  type: 'test'
+  ...
+# Subtest: group overlap merges by source record but retains separate attachments
+ok 43 - group overlap merges by source record but retains separate attachments
+  ---
+  duration_ms: 6.554521
+  type: 'test'
+  ...
+# Subtest: resolved records disappear; overdue tasks come first and waiting stays separate
+ok 44 - resolved records disappear; overdue tasks come first and waiting stays separate
+  ---
+  duration_ms: 0.982575
+  type: 'test'
+  ...
+# Subtest: future filter respects seven-day bounds and combines with type filters
+ok 45 - future filter respects seven-day bounds and combines with type filters
+  ---
+  duration_ms: 0.307159
+  type: 'test'
+  ...
+# Subtest: six sections retain all existing views for administrators
+ok 46 - six sections retain all existing views for administrators
+  ---
+  duration_ms: 0.356464
+  type: 'test'
+  ...
+# Subtest: archive readers retain audit and opening access without admin or investor access
+ok 47 - archive readers retain audit and opening access without admin or investor access
+  ---
+  duration_ms: 0.382533
+  type: 'test'
+  ...
+1..47
+# tests 47
+# suites 0
+# pass 47
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 134.740051

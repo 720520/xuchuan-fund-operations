@@ -14,6 +14,7 @@ runtime
 **/*.key
 **/node_modules
 frontend/dist
+frontend/public/pdfjs
 preview
 docs
 deploy

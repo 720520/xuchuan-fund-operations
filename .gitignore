@@ -9,6 +9,7 @@ __pycache__/
 *.tsbuildinfo
 node_modules/
 dist/
+frontend/public/pdfjs/
 runtime/
 /待整理/
 *.egg-info/

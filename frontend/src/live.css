@@ -3537,3 +3537,15 @@ textarea,
     min-height: 360px;
   }
 }
+
+.mail-detail-tools { flex-wrap: wrap; justify-content: flex-end; }
+.mail-image-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 12px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; color: var(--muted-foreground); }
+.mail-image-notice button { border: 0; background: none; color: var(--primary); font: inherit; cursor: pointer; padding: 4px 0; }
+
+/* Product suggestions stay beside the mail originals they were read from. */
+.mail-product-candidates { order:1; display:grid; gap:12px; }
+.mail-product-candidate { padding:16px; border:1px solid var(--border); border-radius:10px; background:var(--card); }
+.mail-product-candidate > strong { display:block; line-height:1.6; overflow-wrap:anywhere; }
+.mail-product-candidate > p { font-size:13px; line-height:1.6; margin:8px 0; overflow-wrap:anywhere; }
+.mail-product-candidate .row-actions { flex-wrap:wrap; margin-top:12px; }
+.mail-product-editor { border-top:1px solid var(--border); margin-top:16px; padding-top:16px; }

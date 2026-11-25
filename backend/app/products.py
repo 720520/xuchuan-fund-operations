@@ -5,6 +5,7 @@ from decimal import Decimal
 from sqlalchemy import and_, func, select
 
 from .models import EffectiveNav, NavRecord, ShareClass
+from .product_share_basis import TOTAL_NAMES, total_share_bases
 
 
 def _row(value):
@@ -60,6 +61,16 @@ def product_rows(db, query, *, include_latest=True):
             for record in db.scalars(select(NavRecord).where(NavRecord.id.in_(record_ids)))
         }
 
+    total_records = []
+    for product in products:
+        totals = [s for s in shares_by_product.get(product.id, [])
+                  if s.name.strip().lower() in TOTAL_NAMES]
+        if len(totals) == 1:
+            effective = effective_by_share.get(totals[0].id)
+            record = records_by_id.get(effective.record_id) if effective else None
+            if record:
+                total_records.append(record)
+    bases = total_share_bases(db, total_records)
     result = []
     for product in products:
         serialized_shares = []
@@ -72,6 +83,7 @@ def product_rows(db, query, *, include_latest=True):
                     "latest": {
                         **_row(record),
                         "reversal": effective.reversal,
+                        "total_shares_basis": bases.get(record.id),
                     }
                     if record and effective
                     else None,
