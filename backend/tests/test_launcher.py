@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from pathlib import Path
 
 import httpx
@@ -219,6 +220,74 @@ def test_build_fingerprint_covers_content_and_name(tmp_path):
     before = launcher.digest_files([source], tmp_path)
     renamed = source.rename(tmp_path / "other.ts")
     assert launcher.digest_files([renamed], tmp_path) != before
+
+
+@pytest.mark.parametrize("codes,name,filename", [
+    ([1, None], "网页服务", "api.log"),
+    ([None, 1], "后台任务服务", "worker.log"),
+])
+def test_launcher_identifies_failed_service(tmp_path, codes, name, filename):
+    children = [SimpleNamespace(poll=lambda code=code: code) for code in codes]
+    with pytest.raises(launcher.LaunchError) as caught:
+        launcher.check_children(children, tmp_path)
+    assert name in str(caught.value)
+    assert "退出码 1" in str(caught.value)
+    assert str(tmp_path / filename) in str(caught.value)
+
+
+def test_repeated_interrupt_does_not_leave_child_running(tmp_path):
+    child_code = (
+        "import signal, time, sys; from pathlib import Path; "
+        f"marker = Path({str(tmp_path / 'stopping')!r}); "
+        "signal.signal(signal.SIGTERM, lambda *_: "
+        "(marker.touch(), time.sleep(0.5), sys.exit(0))); "
+        f"Path({str(tmp_path / 'ready')!r}).touch(); time.sleep(30)"
+    )
+    runner = f"""
+import subprocess, sys, time
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+from scripts import launch
+child = subprocess.Popen([sys.executable, '-c', {child_code!r}], start_new_session=True)
+try:
+    while not Path({str(tmp_path / 'ready')!r}).exists():
+        time.sleep(0.01)
+    launch.stop_children([child])
+    assert child.poll() == 0
+finally:
+    if child.poll() is None:
+        child.kill()
+        child.wait()
+"""
+    with subprocess.Popen([sys.executable, "-c", runner], start_new_session=True) as process:
+        try:
+            deadline = time.monotonic() + 10
+            while not (tmp_path / "stopping").exists():
+                assert process.poll() is None
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                process.send_signal(sig)
+            assert process.wait(timeout=5) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_browser_failure_is_logged_without_stopping_service(tmp_path, monkeypatch, capsys, failure):
+    def open_browser(command, **kwargs):
+        kwargs["stdout"].write(b"browser diagnostic\n")
+        assert kwargs["stderr"] == subprocess.STDOUT
+        assert kwargs["timeout"] == 10
+        if failure:
+            raise subprocess.TimeoutExpired(command, 10)
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(launcher.subprocess, "run", open_browser)
+    launcher.open_browser_page(sys.executable, "http://127.0.0.1:8000", tmp_path)
+    assert "手动打开" in capsys.readouterr().out
+    assert (tmp_path / "browser.log").read_text() == "browser diagnostic\n"
 
 
 def wait_for(

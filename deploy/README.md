@@ -1,5 +1,9 @@
 # 内网一键部署
 
+从 GitHub 下载、配置私有仓库访问及日常一键更新，见 [GitHub 发布与 Linux 部署](GitHub部署.md)。
+
+正式试运行前还必须完成[生产部署与备份恢复](../docs/生产部署与备份恢复.md)中的同一恢复点备份、隔离恢复演练和上线签字项；仅成功启动容器不等于具备恢复能力。
+
 ## 直接部署
 
 服务器准备 Docker Engine 与 Docker Compose v2，将本项目放到服务器后执行：
@@ -53,3 +57,5 @@ docker compose --env-file .env logs -f --tail 200
 ```
 
 若需要更换监听地址或域名，先备份 `.env`，然后同步修改 `BIND_ADDRESS`、`APP_PORT`、`ALLOWED_ORIGINS` 和 `COOKIE_SECURE`；重新执行脚本即可应用配置。
+
+从 GitHub 发布分支更新使用 `./一键更新.sh`。该入口先构建，再停止 Web/API/Worker，备份数据库、归档、配置和版本信息，然后迁移并检查健康状态。普通的 `./一键部署.sh` 不会从 GitHub 下载代码，也不会自动备份，已有业务数据的版本更新应使用更新入口。

@@ -35,6 +35,7 @@ def env(tmp_path):
         mail_key_file=tmp_path / "mail-encryption.key",
         cookie_secure=False,
         origins=(ORIGIN,),
+        valuation_nav_auto_from_date="0001-01-01",
     )
     app = create_app(settings)
     Base.metadata.create_all(app.state.engine)

@@ -11,6 +11,7 @@ from sqlalchemy import delete, select
 from .config import Settings
 from .db import connect
 from .models import Group, Mailbox, Manager, Membership, Session, User
+from .maintenance.reconcile import reconcile_legacy_data
 from .security import ROLES, audit, password_hash
 
 
@@ -138,6 +139,10 @@ def main():
     )
     bootstrap.add_argument("--download", action="store_true")
     commands.add_parser("list-managers")
+    commands.add_parser(
+        "reconcile-data",
+        help="显式执行旧版本数据补整理；可重复运行，不属于常驻 worker",
+    )
     add_manager = commands.add_parser("add-manager")
     add_manager.add_argument("--group-id", required=True)
     add_manager.add_argument("--name", required=True)
@@ -167,6 +172,14 @@ def main():
         if args.command == "list-managers":
             for m in db.scalars(select(Manager)):
                 print(f"{m.id}  {m.name}  group={m.group_id}")
+            return
+        if args.command == "reconcile-data":
+            result = reconcile_legacy_data(db)
+            print(
+                "补整理完成："
+                f"净值资料 {result['organized_nav_documents']} 份，"
+                f"投资者份额事件 {result['reconciled_investor_share_events']} 条。"
+            )
             return
         if args.command == "add-manager":
             if not db.get(Group, args.group_id):

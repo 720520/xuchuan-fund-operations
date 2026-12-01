@@ -1,0 +1,22 @@
+.mail-intake { margin-bottom: 20px; }
+.mail-intake > :not(.panel-head) { margin-left: 24px; margin-right: 24px; }
+.mail-intake > :last-child { margin-bottom: 24px; }
+.intake-heading { display: flex; flex-wrap: wrap; gap: 8px 20px; justify-content: space-between; margin: 16px 0; }
+.intake-heading small, .intake-steps small { color: var(--muted-foreground, #64748b); }
+.intake-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; list-style: none; padding: 0; margin: 16px 0; }
+.intake-steps li { display: flex; flex-direction: column; gap: 8px; padding: 16px; border: 1px solid var(--border, #e2e8f0); border-radius: 8px; }
+.intake-steps span { font-size: 12px; color: var(--muted-foreground, #64748b); }
+.intake-steps strong { font-size: 16px; }
+.intake-detail { padding: 14px 0; border-top: 1px solid var(--border, #e2e8f0); }
+.intake-detail summary { cursor: pointer; font-weight: 600; }
+.intake-detail > p, .intake-detail > div { margin-top: 12px; }
+.intake-products { display: flex; flex-wrap: wrap; gap: 6px; }
+.intake-products button { height: auto; white-space: normal; text-align: left; }
+.intake-stage-table { overflow-x: auto; }
+.intake-stage-table table { width: 100%; border-collapse: collapse; }
+.intake-stage-table th, .intake-stage-table td { padding: 10px; text-align: left; border-bottom: 1px solid var(--border, #e2e8f0); }
+@media (max-width: 1000px) { .intake-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) {
+  .intake-steps { grid-template-columns: 1fr; }
+  .mail-intake > :not(.panel-head) { margin-left: 16px; margin-right: 16px; }
+}

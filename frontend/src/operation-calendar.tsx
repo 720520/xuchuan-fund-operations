@@ -1,6 +1,6 @@
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
 import { useState } from "react";
-import { timestamp, useResource } from "./api";
+import { timestamp, useResource, type OperationWorkItem, type Product } from "./api";
 import { Button } from "./components/ui/button";
 
 type CalendarDay = {
@@ -43,12 +43,21 @@ function shiftMonth(value: string, delta: number) {
   return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
-export function OperationCalendar({ managerId, revision }: { managerId: string; revision: number }) {
+export function OperationCalendar({ managerId, revision, products = [], onProduct }: {
+  managerId: string; revision: number; products?: Product[]; onProduct?: (product: Product) => void;
+}) {
   const [month, setMonth] = useState(monthNow());
+  const [selected, setSelected] = useState(dayNow());
   const state = useResource<CalendarPayload>(
     `/managers/${managerId}/calendar?month=${month}`,
     revision,
   );
+  const itemState = useResource<OperationWorkItem[]>(
+    `/managers/${managerId}/operation-work-items?month=${month}`,
+    revision,
+  );
+  const workItems = itemState.data || [];
+  const selectedItems = workItems.filter(item => item.business_date === selected);
   const data = state.data;
   const firstWeekday = data?.days[0]?.weekday ?? 0;
   const refreshText =
@@ -71,7 +80,7 @@ export function OperationCalendar({ managerId, revision }: { managerId: string; 
           <Button variant="ghost" size="icon" aria-label="上个月" onClick={() => setMonth(shiftMonth(month, -1))}>
             <ChevronLeft size={15} />
           </Button>
-          <button className="calendar-month" onClick={() => setMonth(monthNow())} title="回到本月">
+          <button className="calendar-month" onClick={() => { setMonth(monthNow()); setSelected(dayNow()); }} title="回到本月">
             {Number(month.slice(0, 4))}年{Number(month.slice(5))}月
           </button>
           <Button variant="ghost" size="icon" aria-label="下个月" onClick={() => setMonth(shiftMonth(month, 1))}>
@@ -89,8 +98,12 @@ export function OperationCalendar({ managerId, revision }: { managerId: string; 
           <div className="calendar-grid">
             {Array.from({ length: firstWeekday }).map((_, index) => <span key={`blank-${index}`} className="calendar-blank" />)}
             {(data?.days || []).map((day) => (
-              <article
+              <button
+                type="button"
                 key={day.date}
+                onClick={() => setSelected(day.date)}
+                aria-pressed={selected === day.date}
+                aria-label={`${day.date}${day.holiday_name ? ` ${day.holiday_name}` : ""}${workItems.some(item => item.business_date === day.date) ? " 有运营事项" : ""}`}
                 title={day.holiday_name || (day.makeup_workday ? "调休上班，证券市场休市" : day.trading_day ? "交易日" : "休市")}
                 className={[
                   "calendar-day",
@@ -101,7 +114,8 @@ export function OperationCalendar({ managerId, revision }: { managerId: string; 
               >
                 <strong>{Number(day.date.slice(-2))}</strong>
                 {day.holiday_name ? <span>{day.holiday_name}</span> : day.makeup_workday ? <span>调休</span> : null}
-              </article>
+                {(workItems.some(item => item.business_date === day.date)) && <i className="calendar-event-dot" />}
+              </button>
             ))}
           </div>
           <div className="calendar-footer">
@@ -112,6 +126,7 @@ export function OperationCalendar({ managerId, revision }: { managerId: string; 
             </div>
             <small className={`calendar-refresh ${data?.refresh.status || "bundled"}`} title={data?.refresh.error}>{refreshText}</small>
           </div>
+          <div className="calendar-agenda" aria-live="polite"><h3>{selected} · 当日安排</h3>{selectedItems.map(item => <div key={item.id}><button className="text-link" onClick={() => { const product = products.find(value => value.id === item.product_id); if (product) onProduct?.(product); }}>{item.product_name || "产品运营事项"}<ChevronRight size={13} /></button><p>{item.title}{item.rule_version_no ? ` · 规则 V${item.rule_version_no}` : ""}{item.uncertain ? ` · 待确认：${item.uncertainty_reason}` : ""}</p></div>)}{!selectedItems.length && <p>暂无运营事项</p>}</div>
         </div>
       )}
     </section>

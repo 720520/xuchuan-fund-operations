@@ -40,3 +40,8 @@ class Settings:
     session_hours: int = 8
     max_upload: int = field(default_factory=upload_limit)
     max_rows: int = 10000
+    # Fixed rollout boundary, not a moving date. Earlier gaps require an
+    # explicitly scoped maintenance run; duplicate deliveries cannot bypass it.
+    valuation_nav_auto_from_date: str = field(
+        default_factory=lambda: os.getenv("VALUATION_NAV_AUTO_FROM_DATE", "2026-11-12")
+    )

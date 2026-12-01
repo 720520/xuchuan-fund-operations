@@ -7,12 +7,15 @@ from email.parser import BytesParser
 
 from sqlalchemy import select
 
-from .db import now
+from .db import is_sqlite_busy, now
+from .exceptions import resolve_issue
 from .mail_classification import ensure_mail_item
+from .mail_routing import ensure_attachment_routes
+from .material_versions import ensure_foundation
 from .mailbox_security import open_imap, selectable_folders, stored_config
 from .models import Document, ExceptionTask, Mailbox, MailReceipt
-from .security import audit
 from .services import archive, task
+from .processing_progress import report_phase
 
 
 def ingest_message(
@@ -80,10 +83,13 @@ def ingest_message(
                     "folder": folder,
                 },
             )
-        ensure_mail_item(db, original, msg)
+            ensure_foundation(db, child)
+        item = ensure_mail_item(db, original, msg)
+        ensure_attachment_routes(db, item)
     else:
         msg = BytesParser(policy=policy.default).parsebytes(raw)
-        ensure_mail_item(db, original, msg)
+        item = ensure_mail_item(db, original, msg)
+        ensure_attachment_routes(db, item)
     db.add(
         MailReceipt(
             mailbox_id=mailbox.id,
@@ -107,6 +113,7 @@ def sync_mailbox(factory, settings, mailbox_id, client_type=None):
         )
         if not box:
             return 0
+        report_phase("mail", mail={"manager_id": box.manager_id, "processed": 0, "total": None, "failed": 0})
         config = stored_config(settings, box)
         count = 0
         arguments = (config,) if client_type is None else (config, client_type)
@@ -120,6 +127,7 @@ def sync_mailbox(factory, settings, mailbox_id, client_type=None):
             for folder in folders:
                 if count >= 100:
                     break
+                report_phase("mail", mail={"manager_id": box.manager_id, "processed": 0, "total": None, "failed": 0})
                 selected = client.select_folder(folder, readonly=True)
                 validity = str(selected[b"UIDVALIDITY"])
                 found = client.search(["SINCE", date.fromisoformat(box.since)])
@@ -133,6 +141,8 @@ def sync_mailbox(factory, settings, mailbox_id, client_type=None):
                     )
                 )
                 pending = [uid for uid in found if str(uid) not in done][: 100 - count]
+                processed, failed = 0, 0
+                report_phase("mail", mail={"manager_id": box.manager_id, "processed": 0, "total": len(pending), "failed": 0})
                 for message_uid in pending:
                     folder_key = hashlib.sha256(folder.encode()).hexdigest()[:12]
                     issue_key = (
@@ -172,20 +182,16 @@ def sync_mailbox(factory, settings, mailbox_id, client_type=None):
                             )
                         )
                         if prior and prior.status != "resolved":
-                            prior.status, prior.updated_at, prior.revision = (
-                                "resolved",
-                                now(),
-                                prior.revision + 1,
-                            )
-                            prior.resolution = {"via": "message_import_recovered"}
-                            audit(
+                            resolve_issue(
                                 db,
-                                None,
-                                box.manager_id,
-                                "exception.mail_message_recovered",
-                                prior.id,
+                                prior,
+                                {"via": "message_import_recovered"},
+                                audit_action="exception.mail_message_recovered",
                             )
                     except Exception as exc:
+                        failed += 1
+                        if is_sqlite_busy(exc):
+                            raise
                         task(
                             db,
                             box.manager_id,
@@ -198,5 +204,7 @@ def sync_mailbox(factory, settings, mailbox_id, client_type=None):
                                 "error": f"单封邮件归档失败（{type(exc).__name__}），请核查大小或格式；该 UID 未标记完成，下一轮重试，其他邮件继续。",
                             },
                         )
+                    processed += 1
+                    report_phase("mail", mail={"manager_id": box.manager_id, "processed": processed, "total": len(pending), "failed": failed})
         box.last_sync, box.error = now(), None
         return count

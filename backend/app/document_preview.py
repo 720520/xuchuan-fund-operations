@@ -87,6 +87,9 @@ def _spreadsheet(filename: str, data: bytes) -> tuple[str, bool]:
                 if sheet_index >= MAX_PREVIEW_SHEETS:
                     truncated = True
                     break
+                # Use actual cells, as the archived export's range may be stale.
+                # The preview limits below still apply independently.
+                sheet.reset_dimensions()
                 rows = []
                 for row_index, row in enumerate(sheet.iter_rows(values_only=True)):
                     if row_index >= MAX_PREVIEW_ROWS:

@@ -13,6 +13,9 @@ SOURCE_LABELS = {
     "manual": "人工录入",
     "upload": "手动上传",
     "email": "托管邮件",
+    "mail_attachment": "邮件附件",
+    "consolidated": "资料补全（按记录编号查看字段依据）",
+    "valuation_table": "估值表单位净值（按记录编号查看原件）",
 }
 
 

@@ -510,6 +510,8 @@ def apply_plan(plan: list[PlanItem], settings: Settings, manager_name: str | Non
                 db.add(product)
                 db.flush()
                 products[code] = product
+                from app.product_candidates import requeue_product_sources
+                requeue_product_sources(db, actor, product)  # Archived placeholders intentionally remain stopped.
                 audit(db, actor, manager.id, "product.created_from_material_import", product.id, {"code": code, "name": product.name, "status": "pending_code_review"})
                 summary["placeholder_products"] += 1
         existing_investors = {investor.display_name: investor for investor in db.scalars(select(Investor).where(Investor.manager_id == manager.id))}

@@ -1,7 +1,10 @@
+import { BusinessOpeningFields } from "./business-opening-fields";
 import { useState, type ReactNode } from "react";
 import { Plus, ShieldCheck, Upload } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
+import { materialVerificationLabel } from "./material-version";
+import { materialBulkSummary } from "./material-bulk";
 import {
   api,
   downloadFile,
@@ -11,15 +14,141 @@ import {
   useResource,
   lifecycleLabel,
   type Candidate,
+  type ProductCandidateResult,
+  type BusinessMatter,
   type Doc,
   type Investor,
   type InvestorBankAccount,
+  type LogicalMaterialDetail,
   type MailDetail,
   type MailItem,
+  type MaterialBulkResult,
   type Member,
   type Product,
   type Task,
 } from "./api";
+
+export function BusinessMatterForm({
+  managerId,
+  products,
+  investors,
+  matter,
+  initialProductId,
+  initialInvestorId,
+  sourceDocumentId,
+  done,
+}: {
+  managerId: string;
+  products: Product[];
+  investors: Investor[];
+  matter?: BusinessMatter;
+  initialProductId?: string;
+  initialInvestorId?: string;
+  sourceDocumentId?: string;
+  done: () => void;
+}) {
+  const [selectedProduct, setSelectedProduct] = useState(matter?.product_id || initialProductId || "");
+  const [selectedShare, setSelectedShare] = useState(matter?.share_id || "");
+  const [businessType, setBusinessType] = useState(matter?.business_type || "redemption");
+  const payload = (form: FormData) => ({
+    product_id: val(form, "product_id"),
+    investor_id: val(form, "investor_id"),
+    share_id: val(form, "share_id") || null,
+    business_type: val(form, "business_type"),
+    open_date: businessType === "redemption" ? val(form, "open_date") || null : matter?.open_date || null,
+    application_date: businessType === "redemption" ? val(form, "application_date") || null : matter?.application_date || null,
+    validate_opening_date: val(form, "validate_opening_date") === "true",
+    opening_settings_version_id: val(form, "opening_settings_version_id") || null,
+    accepted_date: matter?.accepted_date || null,
+    confirmation_date: val(form, "confirmation_date") || null,
+    payment_date: val(form, "payment_date") || null,
+    requested_amount: val(form, "requested_amount") || null,
+    confirmed_amount: val(form, "confirmed_amount") || null,
+    confirmed_shares: val(form, "confirmed_shares") || null,
+    fee_amount: val(form, "fee_amount") || null,
+    external_business_ref: val(form, "external_business_ref") || null,
+    exception_explanation: val(form, "exception_explanation"),
+    notes: val(form, "notes"),
+  });
+  return (
+    <ActionForm
+      done={done}
+      label={matter ? "保存变更" : "保存业务记录"}
+      submit={(form) => matter
+        ? put(`/business-matters/${matter.id}`, {
+            ...payload(form), revision: matter.revision, reason: val(form, "reason"),
+          })
+        : post(`/managers/${managerId}/business-matters`, {
+            ...payload(form),
+            source_document_id: sourceDocumentId || null,
+            source_document_role: sourceDocumentId ? val(form, "source_document_role") : "other",
+          })}
+    >
+      <div className="field-pair">
+        <Field label="产品">
+          <select name="product_id" required value={selectedProduct} onChange={event => { setSelectedProduct(event.target.value); setSelectedShare(""); }}>
+            <option value="" disabled>选择产品</option>
+            {products.map((product) => <option key={product.id} value={product.id}>{product.name} · {product.code}</option>)}
+          </select>
+        </Field>
+        <Field label="投资者">
+          <select name="investor_id" required defaultValue={matter?.investor_id || initialInvestorId || ""}>
+            <option value="">请选择</option>
+            {investors.map((investor) => <option key={investor.id} value={investor.id}>{investor.display_name}</option>)}
+          </select>
+        </Field>
+      </div>
+      <div className="field-pair">
+        <Field label="业务类型">
+          <select name="business_type" value={businessType} onChange={event => setBusinessType(event.target.value as BusinessMatter["business_type"])}>
+            <option value="subscription">认购</option>
+            <option value="purchase">申购</option>
+            <option value="redemption">赎回</option>
+          </select>
+        </Field>
+        <Field label="份额类别" hint="选择该产品对应的份额类别，不区分类别时可留空。">
+          <select name="share_id" value={selectedShare} onChange={event => setSelectedShare(event.target.value)}>
+            <option value="">不细分份额</option>
+            {products.filter(product => product.id === selectedProduct).flatMap((product) => product.shares.map((share) => (
+              <option key={share.id} value={share.id}>{product.name} · {share.name}</option>
+            )))}
+          </select>
+        </Field>
+      </div>
+      {businessType === "redemption" && <BusinessOpeningFields key={`${selectedProduct}:${selectedShare}`} productId={selectedProduct} shareId={selectedShare} applicationDate={matter?.application_date} openDate={matter?.product_id === selectedProduct && (matter.share_id || "") === selectedShare ? matter.open_date : null} editing={Boolean(matter)} />}
+      <div className="opening-section-title confirmation-section-title"><ShieldCheck size={18} /><div><h3>确认材料信息</h3><p>收到确认单后补充，尚未收到可留空。</p></div></div>
+      <p className="inline-note">按托管确认材料填写已知信息。尚未收到确认书时，可以只保存产品和投资者，其他信息以后补充。</p>
+      <Field label="确认日期（材料载明时填写）"><Input name="confirmation_date" type="date" defaultValue={matter?.confirmation_date || ""} /></Field>
+      <div className="field-pair">
+        <Field label="确认金额"><Input name="confirmed_amount" inputMode="decimal" defaultValue={matter?.confirmed_amount || ""} /></Field>
+        <Field label="确认份额"><Input name="confirmed_shares" inputMode="decimal" defaultValue={matter?.confirmed_shares || ""} /></Field>
+      </div>
+      <details className="optional-fields">
+        <summary>其他信息（选填）</summary>
+        <div className="field-pair">
+          <Field label="业务编号"><Input name="external_business_ref" maxLength={150} defaultValue={matter?.external_business_ref || ""} /></Field>
+          <Field label="费用"><Input name="fee_amount" inputMode="decimal" defaultValue={matter?.fee_amount || ""} /></Field>
+        </div>
+        <Field label="申请金额"><Input name="requested_amount" inputMode="decimal" defaultValue={matter?.requested_amount || ""} /></Field>
+        <Field label="付款 / 退款日"><Input name="payment_date" type="date" defaultValue={matter?.payment_date || ""} /></Field>
+      </details>
+      {sourceDocumentId && <Field label="当前资料作为">
+        <select name="source_document_role" defaultValue="confirmation">
+          <option value="application">申请单</option><option value="acceptance">受理材料</option>
+          <option value="confirmation">确认单</option><option value="payment">付款凭证</option>
+          <option value="refund">退款凭证</option><option value="other">其他证据</option>
+        </select>
+      </Field>}
+      <details className="optional-fields" open={Boolean(matter?.warnings.length)}><summary>备注与差异说明{matter?.warnings.length ? `（${matter.warnings.length} 项差异）` : "（选填）"}</summary>
+      <Field label="差异 / 重复说明" hint="金额、份额不一致或编号、确认材料重复时，完成前必须说明。">
+        <textarea name="exception_explanation" maxLength={4000} rows={3} defaultValue={matter?.exception_explanation || ""} />
+      </Field>
+      <Field label="备注"><textarea name="notes" maxLength={4000} rows={3} defaultValue={matter?.notes || ""} /></Field>
+      </details>
+      {matter && <Field label="修改说明（更正确认数据时填写）" hint="普通备注和首次补充信息无需填写。"><textarea name="reason" maxLength={2000} rows={2} /></Field>}
+    </ActionForm>
+  );
+}
 
 export function Field({
   label,
@@ -98,12 +227,14 @@ export function ProductForm({
   documentId,
   filing = false,
   done,
+  onCreated,
 }: {
   managerId: string;
   candidate?: Candidate;
   documentId?: string;
   filing?: boolean;
   done: () => void;
+  onCreated?: (result: ProductCandidateResult) => void;
 }) {
   return (
     <ActionForm
@@ -118,13 +249,16 @@ export function ProductForm({
           shares: val(f, "shares")
             .split(/[，,]/)
             .map((s) => s.trim()),
+          ...(candidate ? { expected: val(f, "frequency") !== "off", frequency: val(f, "frequency"),
+            weekday: Number(val(f, "weekday")), cutoff: val(f, "cutoff") } : {}),
         };
-        await post(
+        const result = await post<ProductCandidateResult>(
           documentId
             ? `/documents/${documentId}/confirm-product`
             : `/managers/${managerId}/${filing ? "product-filings" : "products"}`,
           payload,
         );
+        onCreated?.(result);
       }}
     >
       {candidate && (
@@ -145,7 +279,7 @@ export function ProductForm({
           <Input name="code" defaultValue={candidate?.product_code} required maxLength={80} />
         </Field>
         <Field label="币种">
-          <select name="currency" defaultValue="CNY">
+          <select name="currency" defaultValue={candidate?.currency || "CNY"}>
             <option>CNY</option>
             <option>USD</option>
             <option>HKD</option>
@@ -155,7 +289,7 @@ export function ProductForm({
       <Field label="份额类别" hint="多个类别用逗号分隔；名称需与托管材料一致">
         <Input
           name="shares"
-          defaultValue={candidate?.share_class || "A"}
+          defaultValue={candidate ? candidate.share_class || "" : "A"}
           required
           maxLength={500}
         />
@@ -163,7 +297,12 @@ export function ProductForm({
       <Field label="投资策略（选填）">
         <Input name="strategy" maxLength={80} />
       </Field>
-      {!filing && (
+      {candidate && <>
+        <p className="inline-note">{candidate.source_basis || "附件解析结果"}。份额类别、币种请按原件核对；未提供币种时暂选 CNY。</p>
+        <div className="field-pair"><Field label="净值应收频率"><select name="frequency" defaultValue="daily"><option value="daily">每日</option><option value="weekly">每周</option><option value="off">暂不纳入应收</option></select></Field><Field label="截止时间"><Input name="cutoff" type="time" defaultValue="15:00" required /></Field></div>
+        <Field label="每周应收日（仅每周模式生效）"><select name="weekday" defaultValue="4">{["周一", "周二", "周三", "周四", "周五", "周六", "周日"].map((label, index) => <option key={index} value={index}>{label}</option>)}</select></Field>
+      </>}
+      {!filing && !candidate && (
         <p className="inline-note">默认纳入日频应收台账，15:00 截止；管理员可修改频率与应收范围。</p>
       )}
     </ActionForm>
@@ -424,93 +563,135 @@ export function NavExportForm({
   );
 }
 
-export function UploadForm({
+export { SimpleUpload as UploadForm } from "./components/simple-upload";
+
+export function BulkUploadForm({
   managerId,
   products,
   investors,
-  initialProductId,
-  initialInvestorId,
+  onSaved,
   done,
 }: {
   managerId: string;
   products: Product[];
   investors: Investor[];
-  initialProductId?: string;
-  initialInvestorId?: string;
+  onSaved: () => void;
   done: () => void;
 }) {
-  const [name, setName] = useState("");
-  const fixedProduct = initialProductId
-    ? products.find((product) => product.id === initialProductId)
-    : undefined;
-  const fixedInvestor = initialInvestorId
-    ? investors.find((investor) => investor.id === initialInvestorId)
-    : undefined;
+  const [names, setNames] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<MaterialBulkResult | null>(null);
   return (
-    <ActionForm
-      done={done}
-      label="归档资料"
-      submit={(f) => api(`/managers/${managerId}/documents`, { method: "POST", body: f })}
+    <form
+      className="live-form bulk-upload-form"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (busy) return;
+        const data = new FormData(event.currentTarget);
+        const businessIds = String(data.get("business_ids_text") || "")
+          .split(/[，,\n]/)
+          .map((value) => value.trim())
+          .filter(Boolean);
+        data.delete("business_ids_text");
+        businessIds.forEach((value) => data.append("business_ids", value));
+        setBusy(true);
+        setError("");
+        try {
+          setResult(await api<MaterialBulkResult>(`/managers/${managerId}/documents/bulk`, {
+            method: "POST",
+            body: data,
+          }));
+          onSaved();
+        } catch (caught) {
+          setError((caught as Error).message);
+        } finally {
+          setBusy(false);
+        }
+      }}
     >
-      {fixedProduct ? (
-        <div className="upload-bound-scope">
-          <span>归档到产品</span>
-          <strong>{fixedProduct.name}</strong>
-          <small>{fixedProduct.code} · 保存时自动建立产品资料关系</small>
-          <input type="hidden" name="product_id" value={fixedProduct.id} />
-          <input type="hidden" name="material_scope" value="product" />
+      <fieldset disabled={busy || Boolean(result)}>
+        <input type="hidden" name="manager_scope" value="true" />
+        <label className="live-dropzone">
+          <Upload size={27} />
+          <strong>{names.length ? `已选择 ${names.length} 个文件` : "选择一批资料"}</strong>
+          <span>{names.slice(0, 3).join("、") || "每批最多 100 个文件，单份上限 25 MiB"}</span>
+          <input
+            type="file"
+            name="files"
+            multiple
+            required
+            onChange={(event) => setNames(Array.from(event.target.files || []).map((file) => file.name))}
+          />
+        </label>
+        <div className="form-grid two">
+          <Field label="统一资料类别">
+            <select name="category" defaultValue="other">
+              <option value="other">其他资料</option>
+              <option value="contract">合同与协议</option>
+              <option value="investor_qualification">投资者准入与适当性</option>
+              <option value="subscription_redemption">认申购与赎回材料</option>
+              <option value="filing">产品备案与变更</option>
+              <option value="custody_account">托管及账户材料</option>
+              <option value="periodic_report">定期报告</option>
+              <option value="risk_compliance">风险与合规通知</option>
+              <option value="operation_evidence">运营处理凭证</option>
+              <option value="nav_valuation">净值与估值</option>
+            </select>
+          </Field>
+          <Field label="资料类型">
+            <Input name="material_type" maxLength={50} placeholder="如 institution_certificate" />
+          </Field>
+          <Field label="核验状态">
+            <select name="verification_status" defaultValue="pending_verification">
+              <option value="pending_verification">待核验</option>
+              <option value="valid">有效</option>
+              <option value="expired">过期</option>
+              <option value="disabled">停用</option>
+            </select>
+          </Field>
+          <Field label="敏感级别">
+            <select name="sensitivity" defaultValue="standard">
+              <option value="standard">普通业务资料</option>
+              <option value="investor_sensitive">投资者敏感资料</option>
+            </select>
+          </Field>
+          <Field label="有效期开始"><Input type="date" name="valid_from" /></Field>
+          <Field label="有效期结束"><Input type="date" name="valid_until" /></Field>
         </div>
-      ) : !fixedInvestor ? (
-        <Field label="初始关联产品">
-          <select name="product_id" defaultValue="">
-            <option value="">暂不关联，由后续整理确认</option>
-            {products.map((p) => (
-              <option value={p.id} key={p.id}>
-                {p.name}
-              </option>
+        <Field label="关联产品">
+          <div className="material-product-list">
+            {products.map((product) => (
+              <label key={product.id}><input type="checkbox" name="product_ids" value={product.id} />{product.code} · {product.name}</label>
             ))}
-          </select>
-          <small>归档后可在资料中心调整为一个或多个产品。</small>
+          </div>
         </Field>
-      ) : null}
-      {fixedInvestor ? (
-        <div className="upload-bound-scope investor">
-          <span>归档到投资者</span>
-          <strong>{fixedInvestor.display_name}</strong>
-          <small>保存时自动按投资者敏感资料归档，资料类别可随后确认</small>
-          <input type="hidden" name="investor_id" value={fixedInvestor.id} />
-          <input type="hidden" name="material_scope" value="investor" />
+        {investors.length > 0 && (
+          <Field label="关联投资者">
+            <div className="material-product-list">
+              {investors.map((investor) => (
+                <label key={investor.id}><input type="checkbox" name="investor_ids" value={investor.id} />{investor.display_name}</label>
+              ))}
+            </div>
+          </Field>
+        )}
+        <Field label="业务标识" hint="多个标识用逗号或换行分隔；业务事项实体将在阶段三接入。">
+          <Input name="business_ids_text" maxLength={1000} />
+        </Field>
+      </fieldset>
+      {error && <p role="alert" className="form-error">{error}</p>}
+      {result && (
+        <div className="bulk-result" role="status">
+          <strong>本批处理完成</strong>
+          <p>{materialBulkSummary(result.summary)}</p>
+          <ul>{result.results.map((item, index) => <li key={`${item.filename}-${index}`} data-status={item.status}>{item.filename}：{item.message}</li>)}</ul>
         </div>
-      ) : !fixedProduct && investors.length > 0 ? (
-        <Field label="投资者敏感资料">
-          <select name="investor_id" defaultValue="">
-            <option value="">不是投资者资料，或稍后再关联</option>
-            {investors.map((investor) => (
-              <option value={investor.id} key={investor.id}>
-                {investor.display_name}
-              </option>
-            ))}
-          </select>
-          <small>选择后将立即按投资者敏感资料归档，并等待人工确认类别。</small>
-        </Field>
-      ) : null}
-      <label className="live-dropzone">
-        <Upload size={27} />
-        <strong>{name || "选择需要归档的资料"}</strong>
-        <span>单份文件上限 25 MiB · 原件只读归档</span>
-        <input
-          type="file"
-          name="file"
-          required
-          onChange={(e) => setName(e.target.files?.[0]?.name || "")}
-        />
-      </label>
-      <p className="inline-note">
-        {fixedProduct || fixedInvestor
-          ? "系统保存原件并直接归入当前目录，不进入净值解析。上传后可补充资料类别、业务日期以及另一侧关联。"
-          : "系统先保存原件。可识别的净值材料继续进入解析；合同、报告及其他文件保留为资料，等待后续整理，不会猜测业务内容。"}
-      </p>
-    </ActionForm>
+      )}
+      <div className="form-actions">
+        <span><ShieldCheck size={13} />每个文件独立处理并留痕</span>
+        {result ? <Button type="button" onClick={done}>完成</Button> : <Button type="submit" disabled={busy}>{busy ? "正在逐份归档…" : "开始批量归档"}</Button>}
+      </div>
+    </form>
   );
 }
 
@@ -526,11 +707,17 @@ export function MaterialForm({
   done: () => void;
 }) {
   const linked = new Set(
-    document.product_ids ||
+    document.logical_product_ids || document.product_ids ||
       document.products?.map((product) => product.id) ||
       (document.product_id ? [document.product_id] : []),
   );
-  const linkedInvestors = new Set(document.investor_ids || []);
+  const linkedInvestors = new Set(document.logical_investor_ids || document.investor_ids || []);
+  const linkedAccounts = new Set(document.account_ids || []);
+  const detailState = useResource<LogicalMaterialDetail>(
+    document.logical_material_id ? `/logical-materials/${document.logical_material_id}` : null,
+    0,
+  );
+  const logicalDetail = detailState.data;
   const inferredCategory =
     document.category ||
     document.metadata_json.material_category ||
@@ -544,13 +731,18 @@ export function MaterialForm({
   const [sensitivity, setSensitivity] = useState<"standard" | "investor_sensitive">(
     document.sensitivity || (linkedInvestors.size ? "investor_sensitive" : "standard"),
   );
+  const versionStatus = document.stored_verification_status || document.verification_status || "pending_verification";
   return (
+    <>
     <ActionForm
       done={done}
       label="确认整理结果"
       submit={(form) =>
         put(`/documents/${document.id}/material`, {
           revision: document.material_revision || 0,
+          logical_revision: document.logical_revision || 0,
+          version_revision: document.version_revision || 0,
+          canonical_name: val(form, "canonical_name") || null,
           category: val(form, "category"),
           material_type: val(form, "material_type") || null,
           title: val(form, "title") || null,
@@ -559,6 +751,12 @@ export function MaterialForm({
           period_end: val(form, "period_end") || null,
           product_ids: form.getAll("product_ids").map(String),
           investor_ids: form.getAll("investor_ids").map(String),
+          account_ids: form.getAll("account_ids").map(String),
+          business_ids: val(form, "business_ids").split(/[\s，,]+/).filter(Boolean),
+          manager_scope: form.get("manager_scope") === "on",
+          valid_from: val(form, "valid_from") || null,
+          valid_until: val(form, "valid_until") || null,
+          verification_status: val(form, "verification_status"),
           sensitivity: val(form, "sensitivity"),
           notes: val(form, "notes"),
           confirmed: form.get("confirmed") === "on",
@@ -566,8 +764,16 @@ export function MaterialForm({
       }
     >
       <p className="inline-note">
-        整理结果与原件分开保存。修改分类和产品关系不会改动文件、接收时间或邮件状态。
+        逻辑资料可被多个场景复用；分类、关联和有效期与不可变原件分开保存。
       </p>
+      <Field label="逻辑资料名称" hint="同一资料换版后仍使用这个名称">
+        <Input
+          name="canonical_name"
+          required
+          maxLength={500}
+          defaultValue={document.canonical_name || document.title || document.filename}
+        />
+      </Field>
       <Field label="资料标题" hint="用于资料中心展示，不修改原文件名">
         <Input
           name="title"
@@ -655,6 +861,12 @@ export function MaterialForm({
           )) : <small>尚未建立投资者，可先到投资者资料页面登记</small>}
         </div>
       </Field>
+      <Field label="适用范围" hint="管理人通用可与多个产品、投资者或账户同时勾选">
+        <label className="check-line">
+          <input type="checkbox" name="manager_scope" defaultChecked={document.manager_scope ?? (!linked.size && !linkedInvestors.size)} />
+          管理人通用资料
+        </label>
+      </Field>
       <Field label="敏感级别">
         <select name="sensitivity" value={sensitivity} onChange={(event) => setSensitivity(event.target.value as "standard" | "investor_sensitive")}>
           <option value="standard">普通业务资料</option>
@@ -675,6 +887,36 @@ export function MaterialForm({
             </label>
           )) : <small>当前没有可关联产品</small>}
         </div>
+      </Field>
+      <Field label="关联账户" hint="账户证明可同时作为投资者资料复用">
+        <div className="material-product-list">
+          {investors.flatMap((investor) => (investor.bank_accounts || []).map((account) => (
+            <label key={account.id}>
+              <input type="checkbox" name="account_ids" value={account.id} defaultChecked={linkedAccounts.has(account.id)} />
+              <span>{investor.display_name} · {account.bank_name} · {account.account_number_masked}</span>
+            </label>
+          )))}
+          {!investors.some((investor) => investor.bank_accounts?.length) && <small>尚无可关联账户</small>}
+        </div>
+      </Field>
+      <Field label="单笔业务标识（选填）" hint="阶段三建立业务事项后会换为可选列表；多个标识用逗号分隔">
+        <Input name="business_ids" maxLength={1000} defaultValue={(document.business_ids || []).join("，")} />
+      </Field>
+      <div className="field-pair">
+        <Field label="版本有效期开始">
+          <Input name="valid_from" type="date" defaultValue={document.valid_from || ""} />
+        </Field>
+        <Field label="版本有效期结束">
+          <Input name="valid_until" type="date" defaultValue={document.valid_until || ""} />
+        </Field>
+      </div>
+      <Field label="版本状态" hint="超过有效期的“有效”版本会实时显示为过期">
+        <select name="verification_status" defaultValue={versionStatus}>
+          <option value="pending_verification">待核验</option>
+          <option value="valid">有效</option>
+          <option value="expired">过期</option>
+          <option value="disabled">停用</option>
+        </select>
       </Field>
       <div className="field-pair">
         <Field label="业务日期（选填）">
@@ -698,6 +940,47 @@ export function MaterialForm({
         我已核对资料类别、日期和产品关系。
       </label>
     </ActionForm>
+    {document.logical_material_id && (
+      <section className="material-version-panel">
+        <h3 className="form-section-title">原件版本</h3>
+        {detailState.error && <p role="alert" className="form-error">{detailState.error}</p>}
+        {logicalDetail?.versions.map((version) => (
+          <div className="material-version-row" key={version.id}>
+            <span><strong>V{version.version_no}</strong> {version.filename}</span>
+            <small>{materialVerificationLabel(version.verification_status)} · {version.valid_from || "起始日未设"} 至 {version.valid_until || "长期/待补"} · SHA-256 {version.sha256.slice(0, 12)}…</small>
+          </div>
+        ))}
+        <ActionForm
+          done={done}
+          label="归档为新版本"
+          disabled={!logicalDetail}
+          submit={(form) => {
+            form.set("logical_revision", String(logicalDetail?.revision || document.logical_revision || 0));
+            form.set("source_type", "manual_upload");
+            return api(`/logical-materials/${document.logical_material_id}/versions`, { method: "POST", body: form });
+          }}
+        >
+          <p className="inline-note">新原件会追加为下一版，不改写上述任何历史原件或引用。</p>
+          <label className="live-dropzone">
+            <Upload size={24} />
+            <strong>选择新版原件</strong>
+            <span>单份上限 25 MiB · 默认待核验</span>
+            <input type="file" name="file" required />
+          </label>
+          <div className="field-pair">
+            <Field label="新版有效期开始"><Input name="valid_from" type="date" /></Field>
+            <Field label="新版有效期结束"><Input name="valid_until" type="date" /></Field>
+          </div>
+          <Field label="新版状态">
+            <select name="verification_status" defaultValue="pending_verification">
+              <option value="pending_verification">待核验</option>
+              <option value="valid">有效</option>
+            </select>
+          </Field>
+        </ActionForm>
+      </section>
+    )}
+    </>
   );
 }
 

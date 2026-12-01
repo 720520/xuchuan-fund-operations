@@ -1,4 +1,3 @@
-import hashlib
 import os
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -27,13 +26,21 @@ from sqlalchemy import String, cast, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from . import schemas as S
+from .access import register_access_routes
+from .processing_progress import register_processing_routes
+from .audit_routes import register_audit_routes
+from .auth import register_auth_routes
 from .config import Settings
 from .calendar_refresh import read_status as calendar_refresh_status
 from .db import connect, now, uid
 from .document_preview import render_document_preview
+from .archive_extraction import register_extraction_routes, is_package, package_condition, job_result, mail_attachment_condition
+from .models import ArchiveExtractionJob
+from .exceptions import lock_issue as lock_exception, resolve_issue
 from .mail_classification import (
     apply_manual_classification,
     full_message_text,
+    mail_body_csp,
     safe_message_html,
 )
 from .mailbox_security import (
@@ -43,7 +50,36 @@ from .mailbox_security import (
     stored_config,
     test_connection,
 )
+from .material_versions import (
+    apply_version_state,
+    ensure_foundation,
+    foundation_for_document,
+    register_material_version_routes,
+    replace_scopes,
+    synchronize_legacy_material_links,
+    validate_account_scopes,
+)
+from .material_bulk import register_material_bulk_routes
+from .business_matters import register_business_matter_routes
+from .mail_routing import register_mail_routing_routes
+from .account_opening import register_account_opening_routes
+from .position_imports import register_position_import_routes, lock_position_manager
+from .position_changes import register_position_change_routes
+from .opening_folders import register_opening_folder_routes
+from .operation_rules import register_operation_rule_routes
 from .nav_export import build_nav_export
+from .valuations import register_valuation_routes
+from .holdings_overview import register_holdings_overview_routes
+from .product_routes import build_product, register_product_routes
+from .investor_shares import (
+    calculate_current_position,
+    create_share_review_task,
+    event_date as share_event_date,
+    resolve_share_review_tasks,
+    share_event_result,
+    share_ledger_result,
+    update_snapshot_review_tasks,
+)
 from .models import (
     AuditEvent,
     Document,
@@ -52,7 +88,6 @@ from .models import (
     DocumentMaterialProduct,
     EffectiveNav,
     ExceptionTask,
-    LoginAttempt,
     Investor,
     InvestorBankAccount,
     InvestorBankAccountProduct,
@@ -64,32 +99,27 @@ from .models import (
     MailItem,
     MailItemProduct,
     MailReceipt,
+    LogicalMaterial,
     Manager,
+    MaterialScope,
+    MaterialVersion,
+    MaterialVersionState,
     Membership,
     NavRecord,
     ParseJob,
     Product,
-    ProductFiling,
     ProductGrant,
-    ReceiptPolicy,
     ReceiptExpectation,
-    Session,
     ShareClass,
     User,
-    ValidationRule,
 )
 from .security import (
-    OPERATORS,
-    ROLES,
     audit,
-    digest,
-    new_session,
-    password_hash,
     require,
     rights,
     session_user,
-    verify_password,
 )
+from .storage import open_verified, read_verified
 from .trading_calendar import (
     CalendarUnavailable,
     PUBLIC_HOLIDAY_SOURCES,
@@ -99,14 +129,12 @@ from .trading_calendar import (
     is_makeup_workday,
     is_trading_day,
     month_days,
-    previous_trading_day,
     public_holiday,
 )
 from .receipts import local_now, lock_missing, mark_resend, match_material
 from .services import (
     add_nav,
     archive,
-    change_product_lifecycle,
     performance,
     refresh_missing,
     select_effective,
@@ -158,7 +186,13 @@ def create_app(settings=None):
         response.headers["Cache-Control"] = (
             "no-store" if request.url.path.startswith("/api") else "no-cache"
         )
-        if request.url.path.startswith("/api/documents/") and request.url.path.endswith("/preview"):
+        if (request.url.path.startswith("/api/mail-items/") and request.url.path.endswith("/body")
+                and response.status_code == 200 and response.headers.get("content-type", "").startswith("text/html")):
+            # A URL-backed frame has its own CSP; srcdoc would inherit the main
+            # page's image ban even when the mail viewer explicitly allows images.
+            response.headers["X-Frame-Options"] = "SAMEORIGIN"
+            response.headers["Referrer-Policy"] = "no-referrer"
+        elif request.url.path.startswith("/api/documents/") and request.url.path.endswith("/preview"):
             response.headers["X-Frame-Options"] = "SAMEORIGIN"
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'"
@@ -249,15 +283,20 @@ def create_app(settings=None):
                 {"scope": "product_details", "coalesced_window_minutes": 30},
             )
 
-    def get_document(session, actor, document_id):
-        doc = session.get(Document, document_id)
+    def get_document(session, actor, document_id, *, sources=None):
+        get = sources.get if sources is not None else session.get
+        doc = get(Document, document_id)
         if not doc:
             raise HTTPException(404, "原件不存在")
         permissions = rights(session, actor, doc.manager_id)
         # Mixed-product attachments must not be leaked through a single product grant.
         if not permissions["archive"]:
             raise HTTPException(403, "原始附件可能含其他产品，须具有牌照全产品查看权限")
-        material = session.get(DocumentMaterial, doc.id)
+        if not permissions["investor_read"] and (is_package(doc.filename) or (
+                sources.has_extraction(doc.id) if sources is not None else
+                session.scalar(select(ArchiveExtractionJob.id).join(Document, Document.id == ArchiveExtractionJob.document_id).where(Document.parent_id == doc.id).limit(1)))):
+            raise HTTPException(403, "压缩包及其来源邮件可能包含多位投资者资料，需要投资者查看权限")
+        material = get(DocumentMaterial, doc.id)
         if (
             material
             and material.sensitivity == "investor_sensitive"
@@ -265,20 +304,20 @@ def create_app(settings=None):
         ):
             raise HTTPException(403, "投资者敏感资料需要单独权限")
         mail_root_id = doc.parent_id or doc.id
-        if (
-            not permissions["investor_read"]
-            and session.scalar(
-                select(MailItem.id).where(
+        if not permissions["investor_read"]:
+            if sources is not None:
+                mail = sources.mail_for_document(mail_root_id)
+                sensitive_mail = mail and mail.category in {"investor_redemption", "virtual_nav"}
+            else:
+                sensitive_mail = session.scalar(select(MailItem.id).where(
                     MailItem.document_id == mail_root_id,
-                    MailItem.category == "investor_redemption",
-                )
-            )
-        ):
-            raise HTTPException(403, "投资者业务邮件及附件需要单独权限")
+                    MailItem.category.in_(["investor_redemption", "virtual_nav"])))
+            if sensitive_mail:
+                raise HTTPException(403, "投资者业务邮件及附件需要单独权限")
         require(session, actor, doc.manager_id)
         return doc
 
-    def document_result(doc, job=None, material=None, products=(), investors=()):
+    def document_result(session, doc, job=None, material=None, products=(), investors=()):
         detail = row(job)
         if detail:
             parsed = job.result or {}
@@ -294,6 +333,9 @@ def create_app(settings=None):
         linked_investors = list(investors)
         return {
             **row(doc, {"storage_key"}),
+            "extraction": (job_result(session, extraction) if (extraction := session.scalar(select(ArchiveExtractionJob).where(ArchiveExtractionJob.document_id == doc.id))) else None),
+            "uploader_name": (session.get(User, doc.uploader_id).name if doc.uploader_id and session.get(User, doc.uploader_id) else None),
+            **foundation_for_document(session, doc),
             "title": material.title if material else None,
             "category": material.category if material else None,
             "material_type": material.material_type if material else None,
@@ -320,6 +362,23 @@ def create_app(settings=None):
             ],
             "job": detail,
         }
+
+    from .product_candidates import register_product_candidate_routes
+    register_product_candidate_routes(app, db, user, get_document)
+    from .mail_intake import register_mail_intake_routes
+    register_mail_intake_routes(app, db, user, get_document)
+    register_extraction_routes(app, db, user, settings, get_document)
+    register_valuation_routes(app, db, user, settings, get_document)
+    register_holdings_overview_routes(app, db, user)
+    register_material_version_routes(app, db, user, settings, get_document)
+    register_material_bulk_routes(app, db, user, settings, get_document)
+    register_business_matter_routes(app, db, user, settings, get_document, row)
+    register_mail_routing_routes(app, db, user, row)
+    register_account_opening_routes(app, db, user, settings, get_document)
+    register_opening_folder_routes(app, db, user, settings, get_document)
+    register_operation_rule_routes(app, db, user, get_document)
+    register_position_import_routes(app, db, user, get_document)
+    register_position_change_routes(app, db, user, settings, get_document)
 
     def bank_account_result(session, account):
         product_ids = list(
@@ -637,227 +696,24 @@ def create_app(settings=None):
         action.updated_at = now()
         action.revision += 1
 
-    def share_event_result(session, event):
-        product = session.get(Product, event.product_id)
-        share = session.get(ShareClass, event.share_id) if event.share_id else None
-        mail_item = session.get(MailItem, event.source_mail_item_id) if event.source_mail_item_id else None
-        document = session.get(Document, event.source_document_id) if event.source_document_id else None
-        values = row(event)
-        for field in (
-            "requested_amount", "confirmed_amount", "units_delta", "unit_nav",
-            "fee_amount", "balance_after",
-        ):
-            values[field] = str(getattr(event, field)) if getattr(event, field) is not None else None
-        return {
-            **values,
-            "product_name": product.name if product else "",
-            "share_name": share.name if share else None,
-            "source_mail_title": mail_item.title if mail_item else None,
-            "source_document_name": document.filename if document else None,
-        }
-
-    def share_event_date(event):
-        return event.effective_date or event.confirmation_date or event.application_date or ""
-
-    def share_ledger_result(session, investor, product_id=None):
-        event_query = select(InvestorShareEvent).where(
-            InvestorShareEvent.investor_id == investor.id
-        )
-        snapshot_query = select(InvestorPositionSnapshot).where(
-            InvestorPositionSnapshot.investor_id == investor.id
-        )
-        if product_id:
-            event_query = event_query.where(InvestorShareEvent.product_id == product_id)
-            snapshot_query = snapshot_query.where(InvestorPositionSnapshot.product_id == product_id)
-        events = list(session.scalars(event_query.order_by(
-            InvestorShareEvent.effective_date.desc(),
-            InvestorShareEvent.confirmation_date.desc(),
-            InvestorShareEvent.created_at.desc(),
-        )))
-        snapshots = list(session.scalars(snapshot_query.order_by(
-            InvestorPositionSnapshot.as_of_date.desc(),
-            InvestorPositionSnapshot.created_at.desc(),
-        )))
-        superseded_event_ids = {
-            event.supersedes_event_id
-            for event in events
-            if event.status != "void" and event.supersedes_event_id
-        }
-        confirmed_units = {}
-        latest_confirmed_events = {}
-        for event in events:
-            if event.status != "confirmed" or event.id in superseded_event_ids:
-                continue
-            key = (event.product_id, event.share_id)
-            latest_confirmed_events.setdefault(key, event)
-            if event.units_delta is not None:
-                confirmed_units[key] = confirmed_units.get(key, Decimal("0")) + event.units_delta
-        latest_snapshots = {}
-        for snapshot in snapshots:
-            latest_snapshots.setdefault((snapshot.product_id, snapshot.share_id), snapshot)
-        position_rows = []
-        for key in sorted(set(confirmed_units) | set(latest_confirmed_events) | set(latest_snapshots)):
-            linked_product = session.get(Product, key[0])
-            linked_share = session.get(ShareClass, key[1]) if key[1] else None
-            calculated = confirmed_units.get(key)
-            latest_event = latest_confirmed_events.get(key)
-            snapshot = latest_snapshots.get(key)
-            event_date = share_event_date(latest_event) if latest_event else ""
-            snapshot_date = snapshot.as_of_date if snapshot else ""
-            if snapshot and snapshot_date >= event_date:
-                current_units = snapshot.units
-                current_date = snapshot_date
-                current_source = "snapshot"
-            elif latest_event and latest_event.balance_after is not None:
-                current_units = latest_event.balance_after
-                current_date = event_date
-                current_source = "event_balance"
-            else:
-                current_units = calculated if calculated is not None else (snapshot.units if snapshot else None)
-                current_date = event_date or snapshot_date or None
-                current_source = "event_delta" if calculated is not None else "snapshot"
-            comparable_balance = None
-            if snapshot and latest_event and event_date == snapshot_date and latest_event.balance_after is not None:
-                comparable_balance = latest_event.balance_after
-            difference = snapshot.units - comparable_balance if comparable_balance is not None else None
-            position_rows.append({
-                "product_id": key[0],
-                "product_name": linked_product.name if linked_product else "",
-                "share_id": key[1],
-                "share_name": linked_share.name if linked_share else None,
-                "confirmed_units": str(calculated) if calculated is not None else None,
-                "latest_snapshot_units": str(snapshot.units) if snapshot else None,
-                "snapshot_as_of_date": snapshot.as_of_date if snapshot else None,
-                "difference": str(difference) if difference is not None else None,
-                "current_units": str(current_units) if current_units is not None else None,
-                "current_as_of_date": current_date,
-                "current_source": current_source,
-            })
-        return {
-            "events": [share_event_result(session, event) for event in events],
-            "positions": position_rows,
-            "snapshots": [
-                {
-                    **row(snapshot),
-                    "units": str(snapshot.units),
-                    "product_name": session.get(Product, snapshot.product_id).name,
-                    "share_name": session.get(ShareClass, snapshot.share_id).name
-                    if snapshot.share_id else None,
-                }
-                for snapshot in snapshots
-            ],
-        }
-
-    def create_share_review_task(session, event, reason, details=None):
-        return task(
-            session,
-            event.manager_id,
-            "investor_share",
-            f"investor_share:{event.id}",
-            {
-                "share_event_id": event.id,
-                "investor_id": event.investor_id,
-                "source_mail_item_id": event.source_mail_item_id,
-                "document_id": event.source_document_id,
-                "reason": reason,
-                **(details or {}),
-            },
-            event.product_id,
-            event.share_id,
-            share_event_date(event) or None,
-        )
-
-    def resolve_share_review_tasks(session, event, actor, reason):
-        issues = list(session.scalars(select(ExceptionTask).where(
-            ExceptionTask.manager_id == event.manager_id,
-            ExceptionTask.kind == "investor_share",
-            ExceptionTask.status != "resolved",
-        )))
-        for issue in issues:
-            if issue.payload.get("share_event_id") != event.id:
-                continue
-            issue.status = "resolved"
-            issue.updated_at = now()
-            issue.revision += 1
-            issue.resolution = {
-                "via": "investor_share_status",
-                "share_event_id": event.id,
-                "status": event.status,
-                "reason": reason,
-            }
-            audit(
-                session,
-                actor,
-                issue.manager_id,
-                "exception.investor_share_resolved",
-                issue.id,
-                issue.resolution,
-            )
-
-    def update_snapshot_review_tasks(session, snapshot, actor, difference):
-        for issue in session.scalars(select(ExceptionTask).where(
-            ExceptionTask.manager_id == snapshot.manager_id,
-            ExceptionTask.kind == "investor_share",
-            ExceptionTask.product_id == snapshot.product_id,
-            ExceptionTask.status != "resolved",
-        )):
-            if (
-                issue.payload.get("reason") != "position_difference"
-                or issue.payload.get("investor_id") != snapshot.investor_id
-                or issue.payload.get("share_id") != snapshot.share_id
-            ):
-                continue
-            issue.status = "resolved"
-            issue.updated_at = now()
-            issue.revision += 1
-            issue.resolution = {
-                "via": "new_position_snapshot",
-                "snapshot_id": snapshot.id,
-                "as_of_date": snapshot.as_of_date,
-            }
-            audit(
-                session,
-                actor,
-                issue.manager_id,
-                "exception.investor_share_snapshot_superseded",
-                issue.id,
-                issue.resolution,
-            )
-        if difference is None or difference == 0:
-            return None
-        return task(
-            session,
-            snapshot.manager_id,
-            "investor_share",
-            f"investor_share_snapshot:{snapshot.id}",
-            {
-                "snapshot_id": snapshot.id,
-                "investor_id": snapshot.investor_id,
-                "share_id": snapshot.share_id,
-                "source_mail_item_id": snapshot.source_mail_item_id,
-                "document_id": snapshot.source_document_id,
-                "reason": "position_difference",
-                "message": "托管份额快照与同日确认后份额不一致。",
-                "difference": str(difference),
-                "as_of_date": snapshot.as_of_date,
-            },
-            snapshot.product_id,
-            snapshot.share_id,
-            snapshot.as_of_date,
-        )
-
     def get_issue(session, actor, issue_id):
         issue = session.get(ExceptionTask, issue_id)
         if not issue:
             raise HTTPException(404, "待办不存在")
         permissions = require(session, actor, issue.manager_id, "member")
+        if issue.kind == "valuation":
+            require(session, actor, issue.manager_id, "read", issue.product_id)
+        if issue.kind == "archive_extraction":
+            get_document(session, actor, issue.payload.get("document_id"))
+            require(session, actor, issue.manager_id, "investor_read")
         if issue.kind == "investor_share" and not permissions["investor_read"]:
             raise HTTPException(403, "没有投资者份额异常的查看权限")
         return issue
 
     def mail_document_ids(session, mail_item):
         document_ids = {mail_item.document_id}
-        parents = [mail_item.document_id]
+        document_ids.update(session.scalars(select(Document.id).where(Document.manager_id==mail_item.manager_id, mail_attachment_condition(mail_item.document_id))))
+        parents = list(document_ids)
         while parents:
             children = list(
                 session.scalars(
@@ -923,69 +779,75 @@ def create_app(settings=None):
             ):
                 continue
             if linked_issue.id == primary_issue_id or related:
-                linked_issue.status = "resolved"
-                linked_issue.updated_at = now()
-                linked_issue.revision += 1
-                linked_issue.resolution = {
-                    "via": "mail_disposition",
-                    "disposition": disposition,
-                    "reason": reason,
-                    "mail_item_id": mail_item.id,
-                    "actor_id": actor.id,
-                    "at": now(),
-                }
-                audit(
+                resolve_issue(
                     session,
-                    actor,
-                    linked_issue.manager_id,
-                    "exception.mail_disposition_resolved",
-                    linked_issue.id,
-                    linked_issue.resolution,
+                    linked_issue,
+                    {
+                        "via": "mail_disposition",
+                        "disposition": disposition,
+                        "reason": reason,
+                        "mail_item_id": mail_item.id,
+                        "actor_id": actor.id,
+                        "at": now(),
+                    },
+                    actor=actor,
+                    audit_action="exception.mail_disposition_resolved",
                 )
                 resolved += 1
         return resolved
 
-    def issue_row(session, issue):
+    def issue_row(session, issue, batch=None):
+        get = batch.get if batch is not None else session.get
         item = row(issue)
+        from .task_material import task_material_kind
+        item['material_kind'] = task_material_kind(session, issue, batch)
+        source = get(Document, issue.payload.get('document_id')) if issue.payload.get('document_id') else None
+        item['source_document'] = {'id': source.id, 'filename': source.filename} if source and source.manager_id == issue.manager_id else None
+        product_candidate = next((e['candidate'] for e in issue.payload.get('errors', [])
+            if isinstance(e.get('candidate'), dict)), {})
         item["product_name"] = (
-            session.get(Product, issue.product_id).name
+            get(Product, issue.product_id).name
             if issue.product_id
-            else "待识别产品"
+            else product_candidate.get('product_name') or "待识别产品"
         )
+        if not item.get('valuation_date') and product_candidate.get('valuation_date'):
+            item['valuation_date'] = product_candidate['valuation_date']
         item["assignee_name"] = (
-            session.get(User, issue.assignee_id).name if issue.assignee_id else None
+            get(User, issue.assignee_id).name if issue.assignee_id else None
         )
-        candidates = list(
-            session.scalars(
-                select(NavRecord)
-                .where(
-                    NavRecord.manager_id == issue.manager_id,
-                    NavRecord.id.in_(issue.payload.get("record_ids", [])),
-                )
-                .order_by(NavRecord.received_at)
-            )
-        )
-        item["candidates"] = [row(candidate) for candidate in candidates]
+        candidates = []
+        if batch is not None:
+            candidates = batch.nav_candidates(issue)
+        elif issue.payload.get("record_ids"):
+            candidates = list(session.scalars(
+                select(NavRecord).where(NavRecord.manager_id == issue.manager_id,
+                    NavRecord.id.in_(issue.payload["record_ids"]))
+                .order_by(NavRecord.received_at, NavRecord.id)
+            ))
+        from .nav_evidence import candidate_evidence
+        item["candidates"] = [{**row(candidate), **candidate_evidence(session, candidate, batch)}
+                              for candidate in candidates]
 
         if issue.kind == "investor_share":
-            investor = session.get(Investor, issue.payload.get("investor_id"))
+            investor_id = issue.payload.get("investor_id")
+            investor = get(Investor, investor_id) if investor_id else None
             event_id = issue.payload.get("share_event_id")
             snapshot_id = issue.payload.get("snapshot_id")
-            event = session.get(InvestorShareEvent, event_id) if event_id else None
+            event = get(InvestorShareEvent, event_id) if event_id else None
             snapshot = (
-                session.get(InvestorPositionSnapshot, snapshot_id)
+                get(InvestorPositionSnapshot, snapshot_id)
                 if snapshot_id else None
             )
             item["investor_name"] = investor.display_name if investor else None
             item["investor_share_event"] = (
-                share_event_result(session, event) if event else None
+                share_event_result(batch if batch is not None else session, event) if event else None
             )
             item["investor_position_snapshot"] = (
                 {
                     **row(snapshot),
                     "units": str(snapshot.units),
-                    "product_name": session.get(Product, snapshot.product_id).name,
-                    "share_name": session.get(ShareClass, snapshot.share_id).name
+                    "product_name": get(Product, snapshot.product_id).name,
+                    "share_name": get(ShareClass, snapshot.share_id).name
                     if snapshot.share_id else None,
                 }
                 if snapshot else None
@@ -996,7 +858,7 @@ def create_app(settings=None):
         # to that mail before older candidate sources.
         document_ids.extend(candidate.document_id for candidate in reversed(candidates))
         if issue.payload.get("expectation_id"):
-            expectation = session.get(
+            expectation = get(
                 ReceiptExpectation, issue.payload["expectation_id"]
             )
             if expectation and expectation.manager_id == issue.manager_id:
@@ -1005,23 +867,25 @@ def create_app(settings=None):
         mail_item = None
         direct_mail_item_id = issue.payload.get("source_mail_item_id")
         if direct_mail_item_id:
-            direct_mail_item = session.get(MailItem, direct_mail_item_id)
+            direct_mail_item = get(MailItem, direct_mail_item_id)
             if direct_mail_item and direct_mail_item.manager_id == issue.manager_id:
                 mail_item = direct_mail_item
         visited = set()
         for document_id in (filter(None, document_ids) if not mail_item else ()):
-            document = session.get(Document, document_id)
+            document = get(Document, document_id)
             while document and document.id not in visited:
                 visited.add(document.id)
-                mail_item = session.scalar(
+                mail_item = batch.mail_for_document(document.id) if batch is not None else session.scalar(
                     select(MailItem).where(
                         MailItem.manager_id == issue.manager_id,
                         MailItem.document_id == document.id,
                     )
                 )
+                if mail_item and mail_item.manager_id != issue.manager_id:
+                    mail_item = None
                 if mail_item or not document.parent_id:
                     break
-                document = session.get(Document, document.parent_id)
+                document = get(Document, document.parent_id)
             if mail_item:
                 break
         item["mail_item_id"] = mail_item.id if mail_item else None
@@ -1057,530 +921,20 @@ def create_app(settings=None):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
-    @app.get("/api/health")
-    def health(session=Depends(db, scope="function")):
-        session.execute(select(1))
-        return {"status": "ok", "version": "0.1.0"}
+    register_auth_routes(app, db, user, settings, row)
 
-    @app.post("/api/auth/login")
-    def login(data: S.Login, response: Response, session=Depends(db, scope="function")):
-        email = data.email.strip().lower()
-        key = digest(email)
-        # Row lock makes the persistent counter safe across API workers.
-        attempt = session.scalar(
-            select(LoginAttempt).where(LoginAttempt.key == key).with_for_update()
-        )
-        if attempt and attempt.blocked_until and attempt.blocked_until > now():
-            raise HTTPException(429, "尝试次数过多，请 15 分钟后重试")
-        actor = session.scalar(select(User).where(User.email == email))
-        valid = (
-            actor
-            and actor.active
-            and verify_password(actor.password_hash, data.password)
-        )
-        if not valid:
-            # A dummy Argon2 verification prevents cheap account enumeration.
-            if not actor:
-                verify_password(app.state.dummy_hash, data.password)
-            if not attempt:
-                attempt = LoginAttempt(key=key, failures=0)
-                session.add(attempt)
-            if attempt.blocked_until and attempt.blocked_until <= now():
-                attempt.failures = 0
-            attempt.failures += 1
-            if attempt.failures >= 5:
-                attempt.blocked_until = (
-                    datetime.now(timezone.utc) + timedelta(minutes=15)
-                ).isoformat()
-            session.commit()  # Failed authentication still persists its throttle.
-            raise HTTPException(401, "账号或密码错误")
-        if attempt:
-            session.delete(attempt)
-        token = new_session(session, actor.id, settings.session_hours)
-        response.set_cookie(
-            "xuchuan_session",
-            token,
-            httponly=True,
-            secure=settings.cookie_secure,
-            samesite="strict",
-            max_age=settings.session_hours * 3600,
-            path="/",
-        )
-        for member in session.scalars(
-            select(Membership).where(Membership.user_id == actor.id)
-        ):
-            audit(session, actor, member.manager_id, "auth.login", actor.id)
-        return {"id": actor.id, "name": actor.name, "email": actor.email}
-
-    app.state.dummy_hash = password_hash("not-an-account-password")
-
-    @app.post("/api/auth/logout")
-    def logout(
-        request: Request,
-        response: Response,
-        actor=Depends(user),
-        session=Depends(db, scope="function"),
-    ):
-        session.execute(
-            delete(Session).where(
-                Session.token_hash == digest(request.cookies["xuchuan_session"])
-            )
-        )
-        response.delete_cookie("xuchuan_session", path="/")
-        return {"ok": True}
-
-    @app.get("/api/auth/me")
-    def me(actor=Depends(user), session=Depends(db, scope="function")):
-        managers = []
-        for m in session.scalars(select(Manager).order_by(Manager.name)):
-            p = rights(session, actor, m.id)
-            if p["member"] or p["read"] or p["admin"]:
-                managers.append({**row(m), "permissions": p})
-        return {
-            "id": actor.id,
-            "name": actor.name,
-            "email": actor.email,
-            "managers": managers,
-        }
-
-    @app.post("/api/auth/password")
-    def change_password(
-        data: S.PasswordChange,
-        actor=Depends(user),
-        session=Depends(db, scope="function"),
-    ):
-        if not verify_password(actor.password_hash, data.old_password):
-            raise HTTPException(422, "当前密码不正确")
-        actor.password_hash = password_hash(data.new_password)
-        session.execute(delete(Session).where(Session.user_id == actor.id))
-        return {"ok": True, "message": "所有会话已失效，请重新登录"}
-
-    @app.get("/api/managers/{manager_id}/products")
-    def products(
-        manager_id: str,
-        include_hidden: bool = False,
-        actor=Depends(user),
-        session=Depends(db, scope="function"),
-    ):
-        result = []
-        query = product_query(session, actor, manager_id)
-        if not include_hidden:
-            query = query.where(
-                Product.lifecycle_status.notin_(["liquidated", "archived"])
-            )
-        for p in session.scalars(
-            query.order_by(Product.created_at.desc())
-        ):
-            shares = []
-            for s in session.scalars(
-                select(ShareClass).where(ShareClass.product_id == p.id)
-            ):
-                latest = session.scalar(
-                    select(EffectiveNav)
-                    .where(EffectiveNav.share_id == s.id)
-                    .order_by(EffectiveNav.valuation_date.desc())
-                    .limit(1)
-                )
-                shares.append(
-                    {
-                        **row(s),
-                        "latest": {
-                            **row(session.get(NavRecord, latest.record_id)),
-                            "reversal": latest.reversal,
-                        }
-                        if latest
-                        else None,
-                    }
-                )
-            result.append({**row(p), "shares": shares})
-        return result
-
-    def build_product(session, manager_id, data):
-        p = Product(manager_id=manager_id, **data.model_dump(exclude={"shares"}))
-        session.add(p)
-        session.flush()
-        for name in data.shares:
-            session.add(ShareClass(manager_id=manager_id, product_id=p.id, name=name))
-        return p
-
-    @app.post("/api/managers/{manager_id}/products", status_code=201)
-    def create_product(
-        manager_id: str,
-        data: S.ProductCreate,
-        actor=Depends(user),
-        session=Depends(db, scope="function"),
-    ):
-        require(session, actor, manager_id, "write")
-        p = build_product(session, manager_id, data)
-        audit(session, actor, manager_id, "product.created", p.id, data.model_dump())
-        return row(p)
-
-    @app.get("/api/managers/{manager_id}/product-filings")
-    def product_filings(
-        manager_id: str, actor=Depends(user), session=Depends(db, scope="function")
-    ):
-        require(session, actor, manager_id, "member")
-        return [
-            row(filing)
-            for filing in session.scalars(
-                select(ProductFiling)
-                .where(ProductFiling.manager_id == manager_id)
-                .order_by(ProductFiling.created_at.desc())
-            )
-        ]
-
-    @app.post("/api/managers/{manager_id}/product-filings", status_code=201)
-    def create_product_filing(
-        manager_id: str,
-        data: S.ProductCreate,
-        actor=Depends(user),
-        session=Depends(db, scope="function"),
-    ):
-        require(session, actor, manager_id, "write")
-        filing = ProductFiling(
-            manager_id=manager_id,
-            created_by=actor.id,
-            **data.model_dump(),
-        )
-        session.add(filing)
-        session.flush()
-        audit(
-            session,
-            actor,
-            manager_id,
-            "product_filing.created",
-            filing.id,
-            data.model_dump(),
-        )
-        return row(filing)
-
-    @app.post("/api/product-filings/{filing_id}/complete")
-    def complete_product_filing(
-        filing_id: str, actor=Depends(user), session=Depends(db, scope="function")
-    ):
-        filing = session.scalar(
-            select(ProductFiling).where(ProductFiling.id == filing_id).with_for_update()
-        )
-        if not filing:
-            raise HTTPException(404, "备案记录不存在")
-        require(session, actor, filing.manager_id, "write")
-        if filing.status != "in_progress":
-            raise HTTPException(409, "备案记录已经结束")
-        data = S.ProductCreate(
-            code=filing.code,
-            name=filing.name,
-            currency=filing.currency,
-            strategy=filing.strategy,
-            shares=filing.shares,
-        )
-        product = build_product(session, filing.manager_id, data)
-        filing.status = "completed"
-        filing.product_id = product.id
-        filing.completed_at = now()
-        audit(
-            session,
-            actor,
-            filing.manager_id,
-            "product_filing.completed",
-            filing.id,
-            {"product_id": product.id},
-        )
-        return {"ok": True, "product_id": product.id}
-
-    @app.get("/api/managers/{manager_id}/product-settings")
-    def product_settings(
-        manager_id: str, actor=Depends(user), session=Depends(db, scope="function")
-    ):
-        require(session, actor, manager_id, "admin")
-        return [
-            {
-                **row(p),
-                "shares": [
-                    {**row(s), "latest": None}
-                    for s in session.scalars(
-                        select(ShareClass).where(ShareClass.product_id == p.id)
-                    )
-                ],
-            }
-            for p in session.scalars(
-                select(Product).where(Product.manager_id == manager_id)
-            )
-        ]
-
-    @app.get("/api/managers/{manager_id}/rules")
-    def rules(
-        manager_id: str, actor=Depends(user), session=Depends(db, scope="function")
-    ):
-        manager_permission(session, actor, manager_id)
-        rule = session.get(ValidationRule, manager_id)
-        return row(rule) if rule else {"manager_id": manager_id, "max_nav_change": None}
-
-    @app.put("/api/managers/{manager_id}/rules")
-    def update_rules(
-        manager_id: str,
-        data: S.RuleInput,
-        actor=Depends(user),
-        session=Depends(db, scope="function"),
-    ):
-        require(session, actor, manager_id, "admin")
-        value = None
-        if data.max_nav_change is not None:
-            try:
-                value = Decimal(data.max_nav_change)
-                if (
-                    not value.is_finite()
-                    or value <= 0
-                    or value > 10
-                    or value != value.quantize(Decimal("0.000001"))
-                ):
-                    raise ValueError()
-            except (ValueError, InvalidOperation):
-                raise HTTPException(
-                    422, "阈值须为 (0, 10] 内最多六位小数的比率，如 0.05 表示 5%"
-                )
-        session.scalar(
-            select(Manager).where(Manager.id == manager_id).with_for_update()
-        )
-        rule = session.get(ValidationRule, manager_id)
-        before = row(rule)
-        if not rule:
-            rule = ValidationRule(manager_id=manager_id)
-            session.add(rule)
-        rule.max_nav_change, rule.updated_at = value, now()
-        audit(
-            session,
-            actor,
-            manager_id,
-            "rules.updated",
-            manager_id,
-            {
-                "before": before,
-                "max_nav_change": str(value) if value is not None else None,
-            },
-        )
-        return {"ok": True}
-
-    @app.get("/api/managers/{manager_id}/receipt-policy")
-    def receipt_policy(manager_id: str, actor=Depends(user), session=Depends(db, scope="function")):
-        manager_permission(session, actor, manager_id)
-        policy = session.get(ReceiptPolicy, manager_id)
-        today = local_now().date()
-        error, suggested = None, None
-        try:
-            suggested = previous_trading_day(today).isoformat()
-            is_trading_day(today)
-        except CalendarUnavailable as exc:
-            error = str(exc)
-        value = row(policy) if policy else {
-            "enabled": False, "start_date": today.isoformat(), "followup_time": "09:00",
-            "last_checked_at": None, "error": None,
-        }
-        return {**value, "calendar": VERSION, "calendar_sources": SOURCES,
-                "calendar_error": error, "suggested_valuation_date": suggested}
-
-    @app.put("/api/managers/{manager_id}/receipt-policy")
-    def save_receipt_policy(manager_id: str, data: S.ReceiptPolicyInput,
-                            actor=Depends(user), session=Depends(db, scope="function")):
-        require(session, actor, manager_id, "admin")
-        # Manager lock serializes first-time policy creation too.
-        session.scalar(select(Manager).where(Manager.id == manager_id).with_for_update())
-        policy = session.get(ReceiptPolicy, manager_id)
-        today = local_now().date()
-        if data.enabled:
-            is_trading_day(data.start_date)
-            previous_trading_day(data.start_date)
-            is_trading_day(today)
-        if not policy and data.start_date < today:
-            raise HTTPException(422, "首次启用从今天或未来开始，不自动追补启用前的缺件")
-        if policy and data.start_date.isoformat() != policy.start_date:
-            raise HTTPException(422, "启用起始日已留痕，不可修改；停用或启用开关控制后续检查")
-        before = row(policy)
-        if not policy:
-            policy = ReceiptPolicy(manager_id=manager_id, start_date=data.start_date.isoformat())
-            session.add(policy)
-        if data.enabled and before and not before["enabled"]:
-            # A deliberate pause is not an outage: don't invent obligations during the pause.
-            policy.last_scheduled_date = max(today.isoformat(), policy.start_date)
-        policy.enabled, policy.followup_time = data.enabled, data.followup_time
-        policy.error, policy.last_checked_at = None, None
-        session.flush()
-        audit(session, actor, manager_id, "receipt.policy_updated", manager_id,
-              {"before": before, "after": row(policy), "calendar": VERSION})
-        return row(policy)
-
-    @app.get("/api/managers/{manager_id}/summary")
-    def summary(
-        manager_id: str,
-        valuation_date: date,
-        actor=Depends(user),
-        session=Depends(db, scope="function"),
-    ):
-        pids = list(
-            session.scalars(
-                product_query(session, actor, manager_id)
-                .where(Product.lifecycle_status.notin_(["liquidated", "archived"]))
-                .with_only_columns(Product.id)
-            )
-        )
-        today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-        local_start = (
-            datetime(
-                today.year, today.month, today.day, tzinfo=ZoneInfo("Asia/Shanghai")
-            )
-            .astimezone(timezone.utc)
-            .isoformat()
-        )
-        expected_products = [product.id for product in session.scalars(
-            select(Product).where(Product.id.in_(pids))
-        ) if expected_on(product, valuation_date)]
-        expected_shares = list(session.scalars(select(ShareClass.id).where(
-            ShareClass.product_id.in_(expected_products)
-        )))
-        confirmed = session.scalar(
-            select(func.count())
-            .select_from(EffectiveNav)
-            .where(
-                EffectiveNav.share_id.in_(expected_shares),
-                EffectiveNav.valuation_date == valuation_date.isoformat(),
-            )
-        )
-        received_shares = set(session.scalars(select(NavRecord.share_id).where(
-            NavRecord.share_id.in_(expected_shares), NavRecord.valuation_date == valuation_date.isoformat(),
-        )))
-        received_shares.update(session.scalars(select(ReceiptExpectation.share_id).where(
-            ReceiptExpectation.share_id.in_(expected_shares),
-            ReceiptExpectation.valuation_date == valuation_date.isoformat(),
-            ReceiptExpectation.received_at.is_not(None),
-        )))
-        received = len(received_shares)
-        archived = (
-            session.scalar(
-                select(func.count())
-                .select_from(Document)
-                .where(Document.manager_id == manager_id)
-            )
-            if rights(session, actor, manager_id)["archive"]
-            else None
-        )
-        processed_today = (
-            session.scalar(
-                select(func.count())
-                .select_from(AuditEvent)
-                .where(
-                    AuditEvent.manager_id == manager_id,
-                    AuditEvent.created_at >= local_start,
-                    AuditEvent.action.in_(
-                        ["nav.received", "nav.selected", "nav.reversal"]
-                    ),
-                )
-            )
-            if rights(session, actor, manager_id)["all_products"]
-            else None
-        )
-        return {
-            "valuation_date": valuation_date.isoformat(),
-            "expected": len(expected_shares),
-            "received": received,
-            "confirmed": confirmed,
-            "archived": archived,
-            "processed_today": processed_today,
-            "calendar": VERSION,
-        }
-
-    @app.put("/api/products/{product_id}/schedule")
-    def schedule(
-        product_id: str,
-        data: S.Schedule,
-        actor=Depends(user),
-        session=Depends(db, scope="function"),
-    ):
-        p = session.get(Product, product_id)
-        if not p:
-            raise HTTPException(404, "产品不存在")
-        require(session, actor, p.manager_id, "admin")
-        if p.lifecycle_status in {"liquidated", "archived"}:
-            raise HTTPException(422, "已清算或已归档产品不能修改应收配置")
-        if data.frequency == "daily":
-            data.cutoff = "15:00"
-        before = {key: getattr(p, key) for key in data.model_fields_set}
-        for key, value in data.model_dump().items():
-            setattr(p, key, value)
-        if not p.expected or p.frequency == "off":
-            from .receipts import reconcile
-            for expectation in session.scalars(select(ReceiptExpectation).where(
-                ReceiptExpectation.product_id == p.id, ReceiptExpectation.cancelled.is_(False),
-            )):
-                reconcile(session, expectation, local_now())
-        audit(
-            session,
-            actor,
-            p.manager_id,
-            "product.schedule_updated",
-            p.id,
-            {"before": before, "after": data.model_dump()},
-        )
-        return row(p)
-
-    @app.post("/api/products/{product_id}/lifecycle")
-    async def update_lifecycle(
-        product_id: str,
-        status: str = Form(...),
-        effective_date: date | None = Form(None),
-        reason: str = Form(...),
-        material: UploadFile | None = File(None),
-        actor=Depends(user),
-        session=Depends(db, scope="function"),
-    ):
-        product = session.scalar(
-            select(Product).where(Product.id == product_id).with_for_update()
-        )
-        if not product:
-            raise HTTPException(404, "产品不存在")
-        require(session, actor, product.manager_id, "admin")
-        content = None
-        filename = None
-        if material:
-            content = await material.read(settings.max_upload + 1)
-            filename = material.filename
-            await material.close()
-        material_doc = change_product_lifecycle(
-            session,
-            settings,
-            product,
-            actor,
-            status,
-            effective_date,
-            reason,
-            filename,
-            content,
-        )
-        return {
-            **row(product),
-            "material_document_id": material_doc.id if material_doc else None,
-        }
-
-    @app.post("/api/products/{product_id}/shares", status_code=201)
-    def create_share(
-        product_id: str,
-        data: S.ShareCreate,
-        actor=Depends(user),
-        session=Depends(db, scope="function"),
-    ):
-        p = get_product(session, actor, product_id, "write")
-        if p.lifecycle_status in {"liquidated", "archived"}:
-            raise HTTPException(422, "已清算或已归档产品不能新增份额")
-        s = ShareClass(manager_id=p.manager_id, product_id=p.id, name=data.name)
-        session.add(s)
-        session.flush()
-        audit(
-            session,
-            actor,
-            p.manager_id,
-            "share.created",
-            s.id,
-            {"product_id": p.id, "name": s.name},
-        )
-        return row(s)
+    register_product_routes(
+        app,
+        db,
+        user,
+        settings,
+        row,
+        product_query,
+        manager_permission,
+        get_product,
+        lambda: local_now(),
+        get_document,
+    )
 
     @app.post("/api/managers/{manager_id}/nav", status_code=201)
     def manual_nav(
@@ -1739,6 +1093,15 @@ def create_app(settings=None):
             "series": performance(records),
             "metric_basis": "单位净值变化 / 净值回撤，不是分红再投资总回报",
         }
+
+    @app.get("/api/nav/{record_id}/sources")
+    def nav_sources(record_id: str, actor=Depends(user), session=Depends(db, scope="function")):
+        record = session.get(NavRecord, record_id)
+        if not record:
+            raise HTTPException(404, "净值记录不存在")
+        get_product(session, actor, record.product_id)
+        from .nav_reconciliation import source_details
+        return source_details(session, record)
 
     @app.get("/api/managers/{manager_id}/investors")
     def investors(
@@ -1934,10 +1297,12 @@ def create_app(settings=None):
         require(session, actor, product.manager_id, "investor_read")
         records = list(session.scalars(
             select(Investor)
-            .join(InvestorProduct, InvestorProduct.investor_id == Investor.id)
             .where(
-                InvestorProduct.product_id == product.id,
                 Investor.manager_id == product.manager_id,
+                Investor.id.in_(select(InvestorPositionSnapshot.investor_id).where(
+                    InvestorPositionSnapshot.product_id == product.id,
+                    InvestorPositionSnapshot.manager_id == product.manager_id,
+                )),
             )
             .order_by(Investor.display_name, Investor.created_at)
         ))
@@ -1952,7 +1317,7 @@ def create_app(settings=None):
                         "suitability_class": investor.suitability_class,
                         "status": investor.status,
                     },
-                    "ledger": share_ledger_result(session, investor, product.id),
+                    "ledger": share_ledger_result(session, investor, product.id, statement_positions_only=True),
                 }
                 for investor in records
             ],
@@ -2143,6 +1508,8 @@ def create_app(settings=None):
         if not investor:
             raise HTTPException(404, "投资者记录不存在")
         require(session, actor, investor.manager_id, "investor_write")
+        # Automatic imports use this same lock before inspecting/inserting facts.
+        lock_position_manager(session, investor.manager_id)
         product, share, mail_item, document, _ = share_event_context(
             session, investor, data.product_id, data.share_id,
             data.source_mail_item_id, data.source_document_id,
@@ -2343,6 +1710,7 @@ def create_app(settings=None):
         product_id: str | None = Form(None),
         investor_id: str | None = Form(None),
         material_scope: str | None = Form(None),
+        save_only: bool = Form(False),
         actor=Depends(user),
         session=Depends(db, scope="function"),
     ):
@@ -2365,6 +1733,12 @@ def create_app(settings=None):
                 raise HTTPException(422, "投资者不存在或不属于当前牌照")
         content = await file.read(settings.max_upload + 1)
         await file.close()
+        if save_only:
+            from .simple_archive import save_original
+            doc, duplicate = save_original(session, settings, manager_id,
+                file.filename or "attachment.bin", content, actor, product_id,
+                linked_investor.id if linked_investor else None)
+            return {**row(doc, {"storage_key"}), "duplicate": duplicate}
         doc = archive(
             session,
             settings,
@@ -2375,7 +1749,7 @@ def create_app(settings=None):
             actor,
             product_id,
         )
-        job = ParseJob(manager_id=manager_id, document_id=doc.id)
+        job = ParseJob(manager_id=manager_id, document_id=doc.id, status="skipped" if is_package(doc.filename) else "queued", result={"skip_reason": "压缩包由后台自动解压"} if is_package(doc.filename) else {})
         session.add(job)
         session.flush()
         if linked_investor or material_scope == "product":
@@ -2442,8 +1816,9 @@ def create_app(settings=None):
                     "sensitivity": "investor_sensitive" if is_investor_material else "standard",
                 },
             )
+        ensure_foundation(session, doc, actor)
         # Raw evidence + durable queue are committed together, parsing is in a separate worker.
-        return row(doc, {"storage_key"})
+        return {**row(doc, {"storage_key"}), **foundation_for_document(session, doc)}
 
     @app.get("/api/managers/{manager_id}/documents")
     def documents(
@@ -2455,13 +1830,25 @@ def create_app(settings=None):
         status: str = "all",
         product_id: str = "",
         investor_id: str = "",
+        mail_item_id: str = "",
+        file_kind: str = "all",
         category: str = "",
+        material_type: str = "",
+        verification_status: str = "",
+        expiry: str = "",
+        quick_filter: str = "",
         source: str = "",
         sensitivity: str = "",
         actor=Depends(user),
         session=Depends(db, scope="function"),
     ):
         permissions = require(session, actor, manager_id, "archive")
+        if file_kind not in {"all", "files", "archives"}:
+            raise HTTPException(422, "文件类型筛选无效")
+        archive_condition = or_(*(
+            func.lower(Document.filename).endswith(suffix)
+            for suffix in (".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".tbz2", ".xz", ".txz", ".zst")
+        ))
         page_result = None
         if paginated:
             if not 1 <= limit <= 100 or offset < 0:
@@ -2485,6 +1872,12 @@ def create_app(settings=None):
                 raise HTTPException(422, "资料类别筛选无效")
             if sensitivity not in {"", "standard", "investor_sensitive"}:
                 raise HTTPException(422, "敏感级别筛选无效")
+            if verification_status not in {"", "pending_verification", "valid", "expired", "disabled"}:
+                raise HTTPException(422, "资料核验状态筛选无效")
+            if expiry not in {"", "expired", "expiring_30", "no_expiry"}:
+                raise HTTPException(422, "资料有效期筛选无效")
+            if quick_filter not in {"", "needs_review", "expiring_30", "expired", "manager_reusable"}:
+                raise HTTPException(422, "常用筛选无效")
 
             material_ids = select(DocumentMaterial.document_id).where(
                 DocumentMaterial.manager_id == manager_id
@@ -2517,15 +1910,21 @@ def create_app(settings=None):
             )
             sensitive_mail_roots = select(MailItem.document_id).where(
                 MailItem.manager_id == manager_id,
-                MailItem.category == "investor_redemption",
+                MailItem.category.in_(["investor_redemption", "virtual_nav"]),
             )
             accessible = select(Document.id).where(
                 Document.manager_id == manager_id,
                 ~func.lower(Document.filename).like("%.eml"),
-                ~Document.id.in_(data_evidence_ids),
             )
+            if file_kind == "archives":
+                accessible = accessible.where(archive_condition)
+            else:
+                accessible = accessible.where(~Document.id.in_(data_evidence_ids))
+                if file_kind == "files":
+                    accessible = accessible.where(~archive_condition)
             if not permissions["investor_read"]:
                 accessible = accessible.where(
+                    ~package_condition(),
                     ~Document.id.in_(sensitive_ids),
                     ~Document.id.in_(sensitive_mail_roots),
                     or_(
@@ -2558,6 +1957,20 @@ def create_app(settings=None):
                 "work": count_documents(or_(pending_condition, attention_condition)),
             }
             filtered = accessible
+            if mail_item_id:
+                source_mail = session.get(MailItem, mail_item_id)
+                if not source_mail or source_mail.manager_id != manager_id:
+                    raise HTTPException(404, "来源邮件不存在")
+                if source_mail.category in {"investor_redemption", "virtual_nav"}:
+                    require(session, actor, manager_id, "investor_read")
+                source_hashes = select(Document.sha256).where(
+                    Document.manager_id == manager_id,
+                    Document.parent_id == source_mail.document_id,
+                )
+                filtered = filtered.where(or_(
+                    Document.parent_id == source_mail.document_id,
+                    Document.metadata_json["zip_sha256"].as_string().in_(source_hashes),
+                ))
             if status == "pending":
                 filtered = filtered.where(pending_condition)
             elif status == "linked":
@@ -2620,6 +2033,75 @@ def create_app(settings=None):
                 filtered = filtered.where(Document.id.in_(sensitive_ids))
             elif sensitivity == "standard":
                 filtered = filtered.where(~Document.id.in_(sensitive_ids))
+            version_state_rows = (
+                select(MaterialVersion.document_id)
+                .join(MaterialVersionState, MaterialVersionState.version_id == MaterialVersion.id)
+            )
+            if material_type:
+                typed_documents = (
+                    select(MaterialVersion.document_id)
+                    .join(LogicalMaterial, LogicalMaterial.id == MaterialVersion.logical_material_id)
+                    .where(
+                        LogicalMaterial.manager_id == manager_id,
+                        LogicalMaterial.material_type == material_type[:50],
+                    )
+                )
+                filtered = filtered.where(Document.id.in_(typed_documents))
+            today_text = date.today().isoformat()
+            expiry_limit = (date.today() + timedelta(days=30)).isoformat()
+            effective_filter = verification_status
+            if quick_filter == "needs_review":
+                effective_filter = "pending_verification"
+            elif quick_filter == "expired":
+                effective_filter = "expired"
+            elif quick_filter == "expiring_30":
+                expiry = "expiring_30"
+            if effective_filter == "expired":
+                filtered = filtered.where(Document.id.in_(version_state_rows.where(or_(
+                    MaterialVersionState.verification_status == "expired",
+                    (
+                        (MaterialVersionState.verification_status == "valid")
+                        & MaterialVersionState.valid_until.is_not(None)
+                        & (MaterialVersionState.valid_until < today_text)
+                    ),
+                ))))
+            elif effective_filter == "valid":
+                filtered = filtered.where(Document.id.in_(version_state_rows.where(
+                    MaterialVersionState.verification_status == "valid",
+                    or_(
+                        MaterialVersionState.valid_until.is_(None),
+                        MaterialVersionState.valid_until >= today_text,
+                    ),
+                )))
+            elif effective_filter:
+                filtered = filtered.where(Document.id.in_(version_state_rows.where(
+                    MaterialVersionState.verification_status == effective_filter
+                )))
+            if expiry == "expired":
+                filtered = filtered.where(Document.id.in_(version_state_rows.where(
+                    MaterialVersionState.valid_until.is_not(None),
+                    MaterialVersionState.valid_until < today_text,
+                )))
+            elif expiry == "expiring_30":
+                filtered = filtered.where(Document.id.in_(version_state_rows.where(
+                    MaterialVersionState.valid_until.is_not(None),
+                    MaterialVersionState.valid_until >= today_text,
+                    MaterialVersionState.valid_until <= expiry_limit,
+                )))
+            elif expiry == "no_expiry":
+                filtered = filtered.where(Document.id.in_(version_state_rows.where(
+                    MaterialVersionState.valid_until.is_(None)
+                )))
+            if quick_filter == "manager_reusable":
+                reusable = (
+                    select(MaterialVersion.document_id)
+                    .join(MaterialScope, MaterialScope.logical_material_id == MaterialVersion.logical_material_id)
+                    .where(
+                        MaterialScope.manager_id == manager_id,
+                        MaterialScope.scope_type == "manager",
+                    )
+                )
+                filtered = filtered.where(Document.id.in_(reusable))
             query_text = q.strip().lower()[:200]
             if query_text:
                 pattern = f"%{query_text}%"
@@ -2629,6 +2111,17 @@ def create_app(settings=None):
                         func.lower(DocumentMaterial.title).like(pattern),
                         func.lower(DocumentMaterial.notes).like(pattern),
                     ),
+                )
+                matching_logical_materials = (
+                    select(MaterialVersion.document_id)
+                    .join(
+                        LogicalMaterial,
+                        LogicalMaterial.id == MaterialVersion.logical_material_id,
+                    )
+                    .where(
+                        LogicalMaterial.manager_id == manager_id,
+                        func.lower(LogicalMaterial.canonical_name).like(pattern),
+                    )
                 )
                 matching_product_links = (
                     select(DocumentMaterialProduct.document_id)
@@ -2661,6 +2154,7 @@ def create_app(settings=None):
                         func.lower(Document.filename).like(pattern),
                         func.lower(cast(Document.metadata_json, String)).like(pattern),
                         Document.id.in_(matching_materials),
+                        Document.id.in_(matching_logical_materials),
                         Document.id.in_(matching_product_links),
                         Document.product_id.in_(matching_legacy_products),
                         Document.id.in_(matching_investor_links),
@@ -2685,9 +2179,15 @@ def create_app(settings=None):
                 "counts": counts,
             }
         else:
+            statement = select(Document).where(Document.manager_id == manager_id)
+            if not permissions["investor_read"]:
+                statement = statement.where(~package_condition())
+            if file_kind == "archives":
+                statement = statement.where(archive_condition)
+            elif file_kind == "files":
+                statement = statement.where(~archive_condition)
             documents = list(session.scalars(
-                select(Document)
-                .where(Document.manager_id == manager_id)
+                statement
                 .order_by(Document.received_at.desc())
                 .limit(300)
             ))
@@ -2715,7 +2215,7 @@ def create_app(settings=None):
                     select(MailItem.document_id).where(
                         MailItem.manager_id == manager_id,
                         MailItem.document_id.in_(mail_root_ids),
-                        MailItem.category == "investor_redemption",
+                        MailItem.category.in_(["investor_redemption", "virtual_nav"]),
                     )
                 )
             )
@@ -2794,6 +2294,7 @@ def create_app(settings=None):
             )
             result.append(
                 document_result(
+                    session,
                     doc,
                     jobs.get(doc.id),
                     materials.get(doc.id),
@@ -2844,7 +2345,7 @@ def create_app(settings=None):
                     select(MailItem.document_id).where(
                         MailItem.manager_id == manager_id,
                         MailItem.document_id.in_(mail_root_ids),
-                        MailItem.category == "investor_redemption",
+                        MailItem.category.in_(["investor_redemption", "virtual_nav"]),
                     )
                 )
             ) if mail_root_ids else set()
@@ -2961,49 +2462,34 @@ def create_app(settings=None):
             confirmed_events.setdefault((event.product_id, event.investor_id), []).append(event)
 
         for key, values in relation_stats.items():
-            snapshots = snapshots_by_relation.get(key, [])
-            if snapshots:
-                units = sum((snapshot.units for snapshot in snapshots), Decimal("0"))
-                values.update(
-                    holding_status="active" if units > 0 else "historical",
-                    relation_source="position",
-                    current_units=str(units),
-                    as_of_date=max(snapshot.as_of_date for snapshot in snapshots),
-                )
-                continue
             events = confirmed_events.get(key, [])
-            if not events:
+            snapshots = snapshots_by_relation.get(key, [])
+            if not events and not snapshots:
                 continue
-            dated_events = sorted(
-                events,
-                key=lambda event: (
-                    event.effective_date or event.confirmation_date or event.application_date or "",
-                    event.created_at,
-                    event.id,
-                ),
-            )
-            latest_balance = next(
-                (event.balance_after for event in reversed(dated_events) if event.balance_after is not None),
-                None,
-            )
-            units = latest_balance
-            if units is None:
-                deltas = [event.units_delta for event in dated_events if event.units_delta is not None]
-                units = sum(deltas, Decimal("0")) if deltas else None
+            events_by_share = {}
+            for event in events:
+                events_by_share.setdefault(event.share_id, []).append(event)
+            snapshots_by_share = {}
+            for snapshot in snapshots:
+                snapshots_by_share.setdefault(snapshot.share_id, []).append(snapshot)
+            positions = [
+                calculate_current_position(
+                    events_by_share.get(share_id, []), snapshots_by_share.get(share_id, [])
+                )
+                for share_id in set(events_by_share) | set(snapshots_by_share)
+            ]
+            known = bool(positions) and all(position.units is not None for position in positions)
+            units = sum((position.units for position in positions), Decimal("0")) if known else None
+            as_of_dates = [position.as_of_date for position in positions if position.as_of_date]
             values.update(
-                holding_status="active" if units is not None and units > 0 else "historical",
-                relation_source="transaction",
+                holding_status=(
+                    "active" if units is not None and units > 0
+                    else "historical" if units is not None
+                    else "confirmed"
+                ),
+                relation_source="position" if snapshots else "transaction",
                 current_units=str(units) if units is not None else None,
-                as_of_date=max(
-                    (
-                        event.effective_date
-                        or event.confirmation_date
-                        or event.application_date
-                        or ""
-                        for event in dated_events
-                    ),
-                    default="",
-                ) or None,
+                as_of_date=max(as_of_dates, default=None),
             )
 
         checklist_rules = {
@@ -3128,6 +2614,33 @@ def create_app(settings=None):
         ) if investor_ids else []
         if len(linked_investors) != len(investor_ids):
             raise HTTPException(422, "关联投资者不存在或不属于当前牌照")
+        validate_account_scopes(session, doc.manager_id, data.account_ids)
+        if data.account_ids or data.business_ids:
+            require(session, actor, doc.manager_id, "investor_write")
+
+        foundation_version = ensure_foundation(session, doc, actor)
+        logical = session.scalar(
+            select(LogicalMaterial)
+            .where(LogicalMaterial.id == foundation_version.logical_material_id)
+            .with_for_update()
+        )
+        version_state = session.scalar(
+            select(MaterialVersionState)
+            .where(MaterialVersionState.version_id == foundation_version.id)
+            .with_for_update()
+        )
+        if data.logical_revision and logical.revision != data.logical_revision:
+            raise HTTPException(409, "逻辑资料已变化，请刷新后重试")
+        if data.version_revision and version_state.revision != data.version_revision:
+            raise HTTPException(409, "资料版本状态已变化，请刷新后重试")
+        previous_scopes = [
+            {"scope_type": scope.scope_type, "scope_id": scope.scope_id}
+            for scope in session.scalars(
+                select(MaterialScope)
+                .where(MaterialScope.logical_material_id == logical.id)
+                .order_by(MaterialScope.scope_type, MaterialScope.scope_id)
+            )
+        ]
 
         material = session.scalar(
             select(DocumentMaterial)
@@ -3165,6 +2678,18 @@ def create_app(settings=None):
                 "sensitivity": material.sensitivity,
                 "notes": material.notes,
                 "revision": material.revision,
+                "logical_material": {
+                    "canonical_name": logical.canonical_name,
+                    "material_type": logical.material_type,
+                    "sensitivity": logical.sensitivity,
+                    "revision": logical.revision,
+                },
+                "version_state": {
+                    "valid_from": version_state.valid_from,
+                    "valid_until": version_state.valid_until,
+                    "verification_status": version_state.verification_status,
+                    "revision": version_state.revision,
+                },
             }
             material.revision += 1
         else:
@@ -3195,36 +2720,38 @@ def create_app(settings=None):
         material.updated_at = timestamp
         if before is None:
             material.created_at = timestamp
+        logical.canonical_name = data.canonical_name or data.title or doc.filename
+        logical.material_type = data.material_type
+        logical.sensitivity = data.sensitivity
+        logical.updated_at = timestamp
+        logical.revision += 1
+        apply_version_state(
+            version_state,
+            valid_from=data.valid_from,
+            valid_until=data.valid_until,
+            status=data.verification_status,
+            actor=actor,
+        )
+        version_state.revision += 1
         session.flush()
 
-        session.execute(
-            delete(DocumentMaterialProduct).where(
-                DocumentMaterialProduct.document_id == doc.id
-            )
+        replace_scopes(
+            session,
+            logical,
+            actor,
+            manager_scope=data.manager_scope,
+            product_ids=product_ids,
+            investor_ids=investor_ids,
+            account_ids=data.account_ids,
+            business_ids=data.business_ids,
         )
-        for product_id in product_ids:
-            session.add(
-                DocumentMaterialProduct(
-                    manager_id=doc.manager_id,
-                    document_id=doc.id,
-                    product_id=product_id,
-                    created_at=timestamp,
-                )
-            )
-        session.execute(
-            delete(DocumentMaterialInvestor).where(
-                DocumentMaterialInvestor.document_id == doc.id
-            )
+        synchronize_legacy_material_links(
+            session,
+            logical,
+            product_ids=product_ids,
+            investor_ids=investor_ids,
+            sensitivity=data.sensitivity,
         )
-        for investor_id in investor_ids:
-            session.add(
-                DocumentMaterialInvestor(
-                    manager_id=doc.manager_id,
-                    document_id=doc.id,
-                    investor_id=investor_id,
-                    created_at=timestamp,
-                )
-            )
 
         job = session.scalar(
             select(ParseJob)
@@ -3268,6 +2795,23 @@ def create_app(settings=None):
             "sensitivity": material.sensitivity,
             "notes": material.notes,
             "revision": material.revision,
+            "logical_material": {
+                "id": logical.id,
+                "canonical_name": logical.canonical_name,
+                "material_type": logical.material_type,
+                "sensitivity": logical.sensitivity,
+                "revision": logical.revision,
+                "manager_scope": data.manager_scope,
+                "account_ids": data.account_ids,
+                "business_ids": data.business_ids,
+            },
+            "version_state": {
+                "id": foundation_version.id,
+                "valid_from": version_state.valid_from,
+                "valid_until": version_state.valid_until,
+                "verification_status": version_state.verification_status,
+                "revision": version_state.revision,
+            },
         }
         audit(
             session,
@@ -3277,11 +2821,36 @@ def create_app(settings=None):
             doc.id,
             {"before": before, "after": after},
         )
+        current_scopes = []
+        if data.manager_scope or not (
+            product_ids or investor_ids or data.account_ids or data.business_ids
+        ):
+            current_scopes.append({"scope_type": "manager", "scope_id": doc.manager_id})
+        current_scopes.extend(
+            {"scope_type": scope_type, "scope_id": scope_id}
+            for scope_type, values in (
+                ("product", product_ids),
+                ("investor", investor_ids),
+                ("account", data.account_ids),
+                ("business", data.business_ids),
+            )
+            for scope_id in values
+        )
+        current_scopes.sort(key=lambda item: (item["scope_type"], item["scope_id"]))
+        if previous_scopes != current_scopes:
+            audit(
+                session,
+                actor,
+                doc.manager_id,
+                "material.scopes_updated",
+                logical.id,
+                {"before": previous_scopes, "after": current_scopes},
+            )
         session.flush()
         linked_products.sort(key=lambda product: product.name)
         linked_investors.sort(key=lambda investor: investor.display_name)
         return document_result(
-            doc, job, material, linked_products, linked_investors
+            session, doc, job, material, linked_products, linked_investors
         )
 
     @app.get("/api/documents/{document_id}/download")
@@ -3290,11 +2859,7 @@ def create_app(settings=None):
     ):
         doc = get_document(session, actor, document_id)
         require(session, actor, doc.manager_id, "download")
-        path = settings.storage / doc.storage_key
-        if not path.is_file():
-            raise HTTPException(503, "归档原件暂不可用，请联系管理员")
-        if hashlib.sha256(path.read_bytes()).hexdigest() != doc.sha256:
-            raise HTTPException(503, "原件完整性校验失败，已阻止下载，请联系管理员")
+        path = open_verified(settings, doc, action="下载")
         audit(session, actor, doc.manager_id, "document.downloaded", doc.id)
         return FileResponse(
             path,
@@ -3309,11 +2874,7 @@ def create_app(settings=None):
     ):
         doc = get_document(session, actor, document_id)
         require(session, actor, doc.manager_id, "download")
-        path = settings.storage / doc.storage_key
-        if not path.is_file():
-            raise HTTPException(503, "归档原件暂不可用，请联系管理员")
-        if hashlib.sha256(path.read_bytes()).hexdigest() != doc.sha256:
-            raise HTTPException(503, "原件完整性校验失败，已阻止查看，请联系管理员")
+        path = open_verified(settings, doc, action="查看")
         audit(session, actor, doc.manager_id, "document.previewed", doc.id)
         suffix = Path(doc.filename).suffix.lower()
         inline_types = {
@@ -3361,84 +2922,13 @@ def create_app(settings=None):
     @app.post("/api/documents/{document_id}/confirm-product", status_code=201)
     def confirm_document_product(
         document_id: str,
-        data: S.ProductCreate,
+        data: S.ProductCandidateCreate,
         actor=Depends(user),
         session=Depends(db, scope="function"),
     ):
-        doc = session.get(Document, document_id)
-        if not doc:
-            raise HTTPException(404, "原件不存在")
-        require(session, actor, doc.manager_id, "write")
-        job = session.scalar(
-            select(ParseJob)
-            .where(ParseJob.document_id == document_id)
-            .with_for_update()
-        )
-        candidates = [
-            error.get("candidate", {})
-            for error in ((job.result or {}).get("errors", []) if job else [])
-            if error.get("candidate")
-        ]
-        if not any(
-            candidate.get("product_code") == data.code
-            or (
-                not candidate.get("product_code")
-                and candidate.get("product_name") == data.name
-            )
-            for candidate in candidates
-        ):
-            raise HTTPException(409, "待确认产品已经变化，请重新解析后核对")
-        product = build_product(session, doc.manager_id, data)
-        timestamp = now()
-
-        def matches_confirmed_product(candidate):
-            candidate_code = str(candidate.get("product_code") or "").strip()
-            candidate_name = str(candidate.get("product_name") or "").strip()
-            return candidate_code == data.code or (
-                not candidate_code and candidate_name == data.name
-            )
-
-        # One confirmation is enough for every historical attachment that yielded
-        # the same exact product candidate. The raw parse result remains available
-        # until the worker replaces it with the successful reparse result.
-        requeued_document_ids = []
-        pending_jobs = list(
-            session.scalars(
-                select(ParseJob)
-                .where(
-                    ParseJob.manager_id == doc.manager_id,
-                    ParseJob.status == "review",
-                )
-                .with_for_update()
-            )
-        )
-        for pending_job in pending_jobs:
-            errors = (pending_job.result or {}).get("errors", [])
-            if any(
-                matches_confirmed_product(error.get("candidate", {}))
-                for error in errors
-                if error.get("candidate")
-            ):
-                pending_job.status = "queued"
-                pending_job.updated_at = timestamp
-                requeued_document_ids.append(pending_job.document_id)
-        audit(
-            session,
-            actor,
-            doc.manager_id,
-            "product.confirmed_from_document",
-            product.id,
-            {
-                "document_id": doc.id,
-                "historical_documents_requeued": len(requeued_document_ids),
-                **data.model_dump(),
-            },
-        )
-        return {
-            "id": product.id,
-            "parse_status": "queued",
-            "requeued_documents": len(requeued_document_ids),
-        }
+        from .product_candidates import confirm_candidate
+        doc = get_document(session, actor, document_id)
+        return confirm_candidate(session, actor, doc, data, get_document, build_product)
 
     @app.get("/api/managers/{manager_id}/tasks")
     def tasks(
@@ -3451,13 +2941,21 @@ def create_app(settings=None):
             .order_by(ExceptionTask.created_at.desc())
         )
         if not permissions["investor_read"]:
-            query = query.where(ExceptionTask.kind != "investor_share")
+            query = query.where(~ExceptionTask.kind.in_(["investor_share", "archive_extraction"]))
+        if not permissions["archive"]:
+            query = query.where(ExceptionTask.kind != "archive_extraction")
+        if not permissions["all_products"]:
+            query = query.where(or_(ExceptionTask.kind != "valuation", ExceptionTask.product_id.in_(
+                select(ProductGrant.product_id).where(ProductGrant.user_id == actor.id))))
         active = list(session.scalars(query.where(ExceptionTask.status != "resolved")))
         recent = list(
             session.scalars(query.where(ExceptionTask.status == "resolved").limit(100))
         )
         # Never hide an old unresolved task merely because newer resolved tasks exist.
-        return [issue_row(session, issue) for issue in active + recent]
+        from .read_batch import TaskReadBatch
+        issues = active + recent
+        batch = TaskReadBatch(session, issues)
+        return [issue_row(session, issue, batch) for issue in issues]
 
     @app.post("/api/tasks/{issue_id}/custodian-resend")
     def custodian_resend(issue_id: str, data: S.ReceiptFollowup,
@@ -3556,6 +3054,12 @@ def create_app(settings=None):
         session=Depends(db, scope="function"),
     ):
         initial = get_issue(session, actor, issue_id)
+        if initial.kind == "archive_extraction":
+            raise HTTPException(422, "解压异常请通过解压任务重试，成功后自动关闭")
+        if initial.kind == "valuation":
+            raise HTTPException(422, "估值版本差异须在估值明细核对，不能通过邮件归档关闭")
+        if initial.payload.get("position_change_id"):
+            raise HTTPException(422, "份额变化请在确认单核对入口办结，邮件归档不代表交易已核对")
         require(session, actor, initial.manager_id, "write")
         issue = session.scalar(
             select(ExceptionTask)
@@ -3573,7 +3077,7 @@ def create_app(settings=None):
         )
         if not mail_item or mail_item.manager_id != issue.manager_id:
             raise HTTPException(422, "该异常没有可处理的邮件来源")
-        if mail_item.category == "investor_redemption":
+        if mail_item.category in {"investor_redemption", "virtual_nav"}:
             require(session, actor, issue.manager_id, "investor_write")
 
         labels = {
@@ -3629,15 +3133,10 @@ def create_app(settings=None):
         issue = get_issue(session, actor, issue_id)
         if issue.kind not in {"parse", "validation"} or issue.status == "resolved":
             raise HTTPException(409, "该待办已解决或不支持人工补齐")
-        changed = session.execute(
-            update(ExceptionTask)
-            .where(
-                ExceptionTask.id == issue.id, ExceptionTask.revision == data.revision
-            )
-            .values(revision=data.revision + 1)
-        ).rowcount
-        if not changed:
-            raise HTTPException(409, "待办已更新")
+        from .task_material import task_material_kind
+        if task_material_kind(session, issue) == 'valuation':
+            raise HTTPException(422, "这是估值表核对事项，补录净值不能补齐汇总项或持仓明细；请取得完整估值表并上传，或核对原件后重新解析")
+        issue = lock_exception(session, issue.id, data.revision)
         doc = (
             session.get(Document, issue.payload.get("document_id"))
             if issue.kind == "parse"
@@ -3662,28 +3161,23 @@ def create_app(settings=None):
             if r.validation:
                 raise HTTPException(422, "补录内容仍有校验错误，未保存")
             records.append(r.id)
-        issue.status, issue.resolution, issue.updated_at = (
-            "resolved",
-            {
+        resolution = {
                 "via": "manual_completion",
                 "record_ids": records,
                 "reason": data.reason,
                 "complete_material": True,
-            },
-            now(),
-        )
+            }
         if doc:
             job = session.scalar(select(ParseJob).where(ParseJob.document_id == doc.id))
             if job:
                 job.status, job.updated_at = "manual_completed", now()
                 job.result = {**job.result, "manual_record_ids": records}
-        audit(
+        resolve_issue(
             session,
-            actor,
-            issue.manager_id,
-            "exception.manual_completed",
-            issue.id,
-            issue.resolution,
+            issue,
+            resolution,
+            actor=actor,
+            audit_action="exception.manual_completed",
         )
         return {"ok": True, "record_ids": records}
 
@@ -3708,170 +3202,10 @@ def create_app(settings=None):
         )
         return {"ok": True}
 
-    @app.get("/api/managers/{manager_id}/audit")
-    def audit_trail(
-        manager_id: str, actor=Depends(user), session=Depends(db, scope="function")
-    ):
-        p = manager_permission(session, actor, manager_id)
-        if not (p["archive"] or p["admin"]):
-            raise HTTPException(403, "没有牌照日志查看权限")
-        events = list(
-            session.scalars(
-                select(AuditEvent)
-                .where(AuditEvent.manager_id == manager_id)
-                .order_by(AuditEvent.created_at.desc())
-                .limit(500)
-            )
-        )
-        return [
-            {
-                **row(e),
-                "actor_name": session.get(User, e.actor_id).name
-                if e.actor_id
-                else "系统",
-            }
-            for e in events
-        ]
+    register_audit_routes(app, db, user, manager_permission, row)
 
-    def save_access(session, actor, manager_id, target, data):
-        if not set(data.roles) <= ROLES or len(set(data.roles)) != len(data.roles):
-            raise HTTPException(422, "未知或重复角色")
-        for product_id in set(data.product_ids):
-            p = session.get(Product, product_id)
-            if not p or p.manager_id != manager_id:
-                raise HTTPException(422, "产品授权不能跨牌照")
-        membership = session.scalar(
-            select(Membership)
-            .where(Membership.user_id == target.id, Membership.manager_id == manager_id)
-            .with_for_update()
-        )
-        if membership and "admin" in membership.roles and "admin" not in data.roles:
-            admins = [
-                m
-                for m in session.scalars(
-                    select(Membership).where(Membership.manager_id == manager_id)
-                )
-                if "admin" in m.roles and session.get(User, m.user_id).active
-            ]
-            if len(admins) <= 1:
-                raise HTTPException(422, "不能移除牌照最后一位管理员")
-        before = row(membership)
-        if not membership:
-            membership = Membership(manager_id=manager_id, user_id=target.id)
-            session.add(membership)
-        membership.roles, membership.can_download = data.roles, data.can_download
-        session.execute(
-            delete(ProductGrant).where(
-                ProductGrant.user_id == target.id,
-                ProductGrant.product_id.in_(
-                    select(Product.id).where(Product.manager_id == manager_id)
-                ),
-            )
-        )
-        for product_id in set(data.product_ids):
-            session.add(ProductGrant(user_id=target.id, product_id=product_id))
-        audit(
-            session,
-            actor,
-            manager_id,
-            "membership.updated",
-            target.id,
-            {"before": before, "after": data.model_dump(exclude={"password"})},
-        )
-
-    @app.get("/api/managers/{manager_id}/members")
-    def members(
-        manager_id: str, actor=Depends(user), session=Depends(db, scope="function")
-    ):
-        require(session, actor, manager_id, "admin")
-        result = []
-        for m in session.scalars(
-            select(Membership).where(Membership.manager_id == manager_id)
-        ):
-            target = session.get(User, m.user_id)
-            grants = list(
-                session.scalars(
-                    select(ProductGrant.product_id)
-                    .join(Product, Product.id == ProductGrant.product_id)
-                    .where(
-                        ProductGrant.user_id == target.id,
-                        Product.manager_id == manager_id,
-                    )
-                )
-            )
-            result.append(
-                {
-                    **row(m),
-                    "name": target.name,
-                    "email": target.email,
-                    "active": target.active,
-                    "product_ids": grants,
-                }
-            )
-        return result
-
-    @app.get("/api/managers/{manager_id}/operators")
-    def operators(
-        manager_id: str, actor=Depends(user), session=Depends(db, scope="function")
-    ):
-        p = manager_permission(session, actor, manager_id)
-        if not (p["write"] or p["admin"]):
-            raise HTTPException(403, "没有运营人员列表权限")
-        return [
-            {
-                "user_id": m.user_id,
-                "name": session.get(User, m.user_id).name,
-                "roles": m.roles,
-            }
-            for m in session.scalars(
-                select(Membership).where(Membership.manager_id == manager_id)
-            )
-            if set(m.roles) & OPERATORS and session.get(User, m.user_id).active
-        ]
-
-    @app.post("/api/managers/{manager_id}/members", status_code=201)
-    def create_user(
-        manager_id: str,
-        data: S.UserCreate,
-        actor=Depends(user),
-        session=Depends(db, scope="function"),
-    ):
-        require(session, actor, manager_id, "admin")
-        email = data.email.lower()
-        if session.scalar(select(User.id).where(User.email == email)):
-            raise HTTPException(
-                409, "账号已存在；请由部署管理员通过 CLI 关联牌照，不会覆盖账号密码"
-            )
-        target = User(
-            email=email, name=data.name, password_hash=password_hash(data.password)
-        )
-        session.add(target)
-        session.flush()
-        save_access(session, actor, manager_id, target, data)
-        return {"id": target.id, "name": target.name}
-
-    @app.put("/api/managers/{manager_id}/members/{user_id}")
-    def set_access(
-        manager_id: str,
-        user_id: str,
-        data: S.Access,
-        actor=Depends(user),
-        session=Depends(db, scope="function"),
-    ):
-        require(session, actor, manager_id, "admin")
-        target = session.get(User, user_id)
-        if not target or not session.scalar(
-            select(Membership.id).where(
-                Membership.manager_id == manager_id, Membership.user_id == user_id
-            )
-        ):
-            raise HTTPException(404, "本牌照成员不存在")
-        # Serialize membership edits to keep at least one administrator under concurrency.
-        session.scalar(
-            select(Manager).where(Manager.id == manager_id).with_for_update()
-        )
-        save_access(session, actor, manager_id, target, data)
-        return {"ok": True}
+    register_access_routes(app, db, user, manager_permission, row)
+    register_processing_routes(app, db, user, settings, issue_row)
 
     @app.get("/api/managers/{manager_id}/mailboxes")
     def mailboxes(
@@ -3896,6 +3230,40 @@ def create_app(settings=None):
             )
         ]
 
+    @app.post("/api/managers/{manager_id}/mail-items/archive")
+    def archive_mail_items(manager_id: str, data: S.MailArchiveBatch,
+                           actor=Depends(user), session=Depends(db, scope="function")):
+        permissions = require(session, actor, manager_id, "write")
+        ids = [item.item_id for item in data.items]
+        records = {item.id: item for item in session.scalars(
+            select(MailItem).where(MailItem.manager_id == manager_id, MailItem.id.in_(ids))
+            .order_by(MailItem.id).with_for_update()
+        )}
+        if len(records) != len(ids):
+            raise HTTPException(404, "邮件不存在或不属于当前牌照")
+        for request in data.items:
+            item = records[request.item_id]
+            if item.category in {"investor_redemption", "virtual_nav"} and not permissions["investor_write"]:
+                raise HTTPException(403, "没有投资者邮件处理权限")
+            if item.revision != request.revision:
+                raise HTTPException(409, "邮件已变化，请刷新后重试")
+        for request in data.items:
+            item = records[request.item_id]
+            if item.status == "completed":
+                continue
+            item.status, item.updated_at = "completed", now()
+            item.revision += 1
+            action = session.scalar(select(MailAction).where(
+                MailAction.mail_item_id == item.id).with_for_update())
+            if action and action.status == "open":
+                action.status, action.updated_at = "cancelled", now()
+                action.revision += 1
+                action.result = {"via": "mail_archived", "actor_id": actor.id, "at": now()}
+            # Filing mail must not stop queued parsing or change financial records.
+            audit(session, actor, manager_id, "mail_item.archived", item.id,
+                  {"category": item.category})
+        return {"ok": True, "count": len(records)}
+
     @app.get("/api/managers/{manager_id}/mail-items")
     def mail_items(
         manager_id: str,
@@ -3905,7 +3273,7 @@ def create_app(settings=None):
         offset: int = Query(0, ge=0),
         limit: int = Query(50, ge=1, le=500),
         q: str = Query("", max_length=500),
-        view: str = Query("all", pattern="^(inbox|all|action|completed|receipt|pending)$"),
+        view: str = Query("all", pattern="^(inbox|all|action|completed|receipt|pending|archived|attention)$"),
         actor=Depends(user), session=Depends(db, scope="function"),
     ):
         permissions = require(session, actor, manager_id, "archive")
@@ -3913,13 +3281,28 @@ def create_app(settings=None):
         if item_id:
             query = query.where(MailItem.id == item_id)
         if not permissions["investor_read"]:
-            query = query.where(MailItem.category != "investor_redemption")
+            query = query.where(MailItem.category.notin_(["investor_redemption", "virtual_nav"]),
+                ~MailItem.document_id.in_(select(Document.parent_id).where(package_condition(), Document.parent_id.is_not(None))))
         if mailbox_id:
             box = session.get(Mailbox, mailbox_id)
             if not box or box.manager_id != manager_id:
                 raise HTTPException(404, "邮箱不存在")
             query = query.where(MailItem.document_id.in_(
                 select(MailReceipt.document_id).where(MailReceipt.mailbox_id == mailbox_id)
+            ))
+        if view == "archived":
+            query = query.where(MailItem.status == "completed")
+        elif view == "attention":
+            review_roots = select(Document.parent_id).join(ParseJob, ParseJob.document_id == Document.id).where(
+                Document.manager_id == manager_id, ParseJob.status == "review",
+                Document.parent_id.is_not(None),
+            )
+            query = query.where(or_(
+                MailItem.document_id.in_(review_roots),
+                (MailItem.status != "completed") & or_(
+                    MailItem.handling_mode == "pending",
+                    MailItem.id.in_(select(MailAction.mail_item_id).where(MailAction.status == "open")),
+                ),
             ))
         if view == "inbox" and not q.strip() and not item_id:
             completed_actions = select(MailAction.mail_item_id).where(
@@ -3935,6 +3318,7 @@ def create_app(settings=None):
                 )
             )
             query = query.where(
+                MailItem.status != "completed",
                 ~MailItem.id.in_(completed_actions),
                 or_(
                     MailItem.category != "nav_valuation",
@@ -4004,13 +3388,6 @@ def create_app(settings=None):
             source_map[document_id].append(
                 {"mailbox_id": source_mailbox_id, "mailbox": label, "username": username, "folder": folder}
             )
-        attachment_counts = dict(
-            session.execute(
-                select(Document.parent_id, func.count(Document.id))
-                .where(Document.parent_id.in_(document_ids))
-                .group_by(Document.parent_id)
-            ).all()
-        )
         result = []
         for item in items:
             result.append(
@@ -4020,28 +3397,23 @@ def create_app(settings=None):
                     "products": product_map[item.id],
                     "sources": source_map[item.document_id],
                     "receipt_count": len(source_map[item.document_id]),
-                    "attachment_count": attachment_counts.get(item.document_id, 0),
+                    "attachment_count": session.scalar(select(func.count()).select_from(Document).where(Document.manager_id==item.manager_id, mail_attachment_condition(item.document_id), ~package_condition())) or 0,
                 }
             )
         return {**page, "items": result} if paginated else result
 
     @app.get("/api/mail-items/{item_id}")
     def mail_item_detail(
-        item_id: str, actor=Depends(user), session=Depends(db, scope="function")
+        item_id: str, external_images: bool = False, actor=Depends(user), session=Depends(db, scope="function")
     ):
         item = session.get(MailItem, item_id)
         if not item:
             raise HTTPException(404, "邮件记录不存在")
         require(session, actor, item.manager_id, "archive")
-        if item.category == "investor_redemption":
+        if item.category in {"investor_redemption", "virtual_nav"}:
             require(session, actor, item.manager_id, "investor_read")
         original = get_document(session, actor, item.document_id)
-        path = settings.storage / original.storage_key
-        if not path.is_file():
-            raise HTTPException(503, "邮件原件暂不可用，请联系管理员")
-        raw = path.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != original.sha256:
-            raise HTTPException(503, "邮件原件完整性校验失败，已阻止展示")
+        raw = read_verified(settings, original, subject="邮件原件", action="展示")
         try:
             message = BytesParser(policy=policy.default).parsebytes(raw)
         except Exception as exc:
@@ -4049,7 +3421,7 @@ def create_app(settings=None):
         attachments = list(
             session.scalars(
                 select(Document)
-                .where(Document.parent_id == original.id)
+                .where(Document.manager_id==item.manager_id, mail_attachment_condition(original.id))
                 .order_by(Document.received_at, Document.filename)
             )
         )
@@ -4069,6 +3441,10 @@ def create_app(settings=None):
                 for attachment in attachments
                 if attachment.id not in sensitive_document_ids
             ]
+        extraction_jobs = list(session.scalars(select(ArchiveExtractionJob).where(
+            ArchiveExtractionJob.document_id.in_([a.id for a in attachments]))))
+        package_info = [job_result(session, job) for job in extraction_jobs]
+        attachments = [a for a in attachments if not is_package(a.filename)]
         sources = []
         for label, username, folder in session.execute(
             select(Mailbox.label, Mailbox.username, MailReceipt.folder)
@@ -4077,9 +3453,12 @@ def create_app(settings=None):
             .order_by(Mailbox.label, MailReceipt.folder)
         ):
             sources.append({"mailbox": label, "username": username, "folder": folder})
+        image_info = {}
+        body_html = safe_message_html(message, allow_external_images=external_images, image_info=image_info)
         return {
             "id": item.id,
             "document_id": original.id,
+            **image_info,
             "subject": str(message.get("Subject", "")).strip() or "（无主题邮件）",
             "sender": str(message.get("From", "")).strip(),
             "to": str(message.get("To", "")).strip(),
@@ -4087,10 +3466,11 @@ def create_app(settings=None):
             "sent_at": str(message.get("Date", "")).strip(),
             "received_at": original.received_at,
             "body": full_message_text(message),
-            "body_html": safe_message_html(message),
+            "body_html": body_html,
             "category": item.category,
             "business_date": item.business_date,
             "sources": sources,
+            "extractions": package_info,
             "attachments": [
                 {
                     "id": attachment.id,
@@ -4098,10 +3478,21 @@ def create_app(settings=None):
                     "size": attachment.size,
                     "media_type": attachment.media_type,
                     "sha256": attachment.sha256,
+                    "archive_document_id": (attachment.metadata_json or {}).get("archive_document_id"),
                 }
                 for attachment in attachments
             ],
         }
+
+    @app.get("/api/mail-items/{item_id}/body", response_class=HTMLResponse)
+    def mail_item_body(
+        item_id: str, external_images: bool = False, actor=Depends(user), session=Depends(db, scope="function")
+    ):
+        detail = mail_item_detail(item_id, external_images, actor, session)
+        return HTMLResponse(
+            detail["body_html"] or "<p>邮件没有可显示的 HTML 正文，请查看纯文本。</p>",
+            headers={"Content-Security-Policy": mail_body_csp(external_images) + "; frame-ancestors 'self'"},
+        )
 
     @app.get("/api/managers/{manager_id}/calendar")
     def operations_calendar(
@@ -4192,6 +3583,7 @@ def create_app(settings=None):
             "handling_mode": item.handling_mode,
             "status": item.status,
         }
+        was_archived = item.status == "completed"
         apply_manual_classification(
             session,
             item,
@@ -4199,8 +3591,10 @@ def create_app(settings=None):
             data.handling_mode,
             data.suggested_action,
         )
+        if was_archived and data.handling_mode != "task":
+            item.status = "completed"
         parse_candidate = (
-            data.category == "nav_valuation" and data.handling_mode != "archive"
+            data.category in {"nav_valuation", "virtual_nav"} and data.handling_mode != "archive"
         )
         resolved_exceptions = 0
         if not parse_candidate:

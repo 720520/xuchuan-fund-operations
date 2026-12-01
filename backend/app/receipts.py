@@ -3,9 +3,10 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from .db import now
+from .exceptions import open_issue, resolve_issue, update_issue_payload
 from .models import (ExceptionTask, NavRecord, Product, ReceiptExpectation,
                      ReceiptPolicy, ShareClass)
 from .security import audit
@@ -38,12 +39,14 @@ def missing_issue(db, item):
 def close_issue(db, item, actor=None, via="material_received"):
     issue = missing_issue(db, item)
     if issue and issue.status != "resolved":
-        issue.status = "resolved"
-        issue.resolution = {"via": via, "received_at": item.received_at,
-                            "record_id": item.record_id, "document_id": item.document_id}
-        issue.updated_at = now()
-        issue.revision += 1
-        audit(db, actor, item.manager_id, "exception.receipt_resolved", issue.id, issue.resolution)
+        resolve_issue(
+            db,
+            issue,
+            {"via": via, "received_at": item.received_at,
+             "record_id": item.record_id, "document_id": item.document_id},
+            actor=actor,
+            audit_action="exception.receipt_resolved",
+        )
 
 
 def record_received(db, item, received_at, document_id=None, record_id=None, actor=None):
@@ -65,6 +68,31 @@ def nav_received(db, nav, actor=None):
     if item:
         record_received(db, item, nav.received_at, nav.document_id, nav.id, actor)
         reconcile(db, item, local_now())
+
+
+def disable_product_receipts(db, product_id, *, status, reason):
+    """Cancel future receipt tracking when a product stops producing NAV."""
+    db.execute(
+        update(ReceiptExpectation)
+        .where(ReceiptExpectation.product_id == product_id)
+        .values(cancelled=True)
+    )
+    for issue in db.scalars(
+        select(ExceptionTask).where(
+            ExceptionTask.product_id == product_id,
+            ExceptionTask.kind == "missing",
+            ExceptionTask.status != "resolved",
+        )
+    ):
+        resolve_issue(
+            db,
+            issue,
+            {
+                "via": "product_lifecycle_changed",
+                "status": status,
+                "reason": reason,
+            },
+        )
 
 
 def ensure_expectation(db, product, share, valuation_day, followup_time="09:00"):
@@ -116,13 +144,12 @@ def reconcile(db, item, at):
     # A late arrival can be parsed before this poll: still retain its lateness.
     issue = missing_issue(db, item)
     if issue is None:
-        from .services import task
-        issue = task(db, item.manager_id, "missing",
-                     f"missing:{item.share_id}:{item.valuation_date}",
-                     {"expectation_id": item.id, "due_date": item.due_date,
-                      "cutoff": item.cutoff, "calendar": item.calendar_version,
-                      "followup_date": item.followup_date, "followup_time": item.followup_time,
-                      "stage": "late"}, item.product_id, item.share_id, item.valuation_date)
+        issue = open_issue(db, item.manager_id, "missing",
+                           f"missing:{item.share_id}:{item.valuation_date}",
+                           {"expectation_id": item.id, "due_date": item.due_date,
+                            "cutoff": item.cutoff, "calendar": item.calendar_version,
+                            "followup_date": item.followup_date, "followup_time": item.followup_time,
+                            "stage": "late"}, item.product_id, item.share_id, item.valuation_date)
         audit(db, None, item.manager_id, "receipt.late", issue.id, dict(issue.payload))
     if item.received_at:
         close_issue(db, item)
@@ -134,10 +161,12 @@ def reconcile(db, item, at):
             return
     followup_at = as_local(f"{item.followup_date}T{item.followup_time}:00+08:00")
     if at >= followup_at and issue.status != "resolved" and issue.payload.get("stage") != "followup":
-        issue.payload = {**issue.payload, "stage": "followup", "followup_date": item.followup_date}
-        issue.revision += 1
-        issue.updated_at = now()
-        audit(db, None, item.manager_id, "receipt.followup_due", issue.id, dict(issue.payload))
+        update_issue_payload(
+            db,
+            issue,
+            {**issue.payload, "stage": "followup", "followup_date": item.followup_date},
+            audit_action="receipt.followup_due",
+        )
 
 
 def check_receipts(db, manager_id, on_date=None, at=None, policy=None):
@@ -218,9 +247,12 @@ def lock_missing(db, issue_id, manager_id, revision):
 
 def mark_resend(db, issue, actor, reason):
     payload = {"actor_id": actor.id, "at": now(), "reason": reason}
-    issue.payload = {**issue.payload, "last_resend": payload}
-    issue.revision += 1
-    issue.updated_at = now()
+    update_issue_payload(
+        db,
+        issue,
+        {**issue.payload, "last_resend": payload},
+        actor=actor,
+    )
     audit(db, actor, issue.manager_id, "receipt.custodian_resend", issue.id, payload)
     # Remains open until matched material or NAV arrives.
 

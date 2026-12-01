@@ -12,7 +12,6 @@ import socket
 import subprocess
 import sys
 import time
-import webbrowser
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import URLError
@@ -207,6 +206,18 @@ def prepare_frontend(root, env):
 
 
 def stop_children(children):
+    # Repeated Ctrl+C must not interrupt cleanup and orphan API/worker processes.
+    previous = {}
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            previous[sig] = signal.signal(sig, signal.SIG_IGN)
+        _stop_children(children)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def _stop_children(children):
     # Only signal children created by this run; no pkill, port-based kills, or stale PID files.
     for child in children:
         if child.poll() is None:
@@ -218,6 +229,41 @@ def stop_children(children):
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait(timeout=5)
+
+
+def open_browser_page(python, url, logs):
+    # Browser helpers (including Snap) can emit diagnostics or hang independently
+    # of the web service. Keep their output and lifetime out of the launcher.
+    try:
+        with (logs / "browser.log").open("ab") as output:
+            result = subprocess.run(
+                [str(python), "-c",
+                 "import sys, webbrowser; sys.exit(0 if webbrowser.open(sys.argv[1], new=2) else 1)",
+                 url],
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                timeout=10,
+                check=False,
+            )
+            if result.returncode == 0:
+                return
+    except (OSError, subprocess.SubprocessError):
+        pass
+    say(f"未能自动打开浏览器，请手动打开：{url}\n浏览器日志：{logs / 'browser.log'}")
+
+
+def check_children(children, logs):
+    for child, name, filename in zip(
+        children, ("网页服务", "后台任务服务"), ("api.log", "worker.log")
+    ):
+        code = child.poll()
+        if code is not None:
+            raise LaunchError(
+                f"{name}已退出（退出码 {code}），将停止本次启动的其他服务。"
+                f"请查看 {logs / filename} 后重启。"
+            )
 
 
 def serve(root, python, env, port, *, open_browser, build_token):
@@ -263,8 +309,7 @@ def serve(root, python, env, port, *, open_browser, build_token):
                 )
             deadline = time.monotonic() + 45
             while time.monotonic() < deadline:
-                if any(child.poll() is not None for child in children):
-                    raise LaunchError(f"服务启动失败，请查看 {logs} 中的日志。")
+                check_children(children, logs)
                 try:
                     with opener.open(url + "/api/health", timeout=1) as response:
                         if json.load(response).get("status") == "ok":
@@ -275,20 +320,12 @@ def serve(root, python, env, port, *, open_browser, build_token):
             else:
                 raise LaunchError(f"等待服务就绪超时，请查看 {logs} 中的日志。")
             say(
-                f"\n序川已启动：{url}\n使用刚设置的管理员邮箱和密码登录；管理入口在“组织与权限”。\n上传附件将自动排队解析；管理员在网页中启用的邮箱会进行后台只读同步。\n保留此窗口，按 Ctrl+C 停止；再次启动仍保留账号与数据。\n日志：{logs}\n"
+                f"\n序川已启动：{url}\n使用已有管理员邮箱和密码登录；管理入口在“组织与权限”。\n上传附件将自动排队解析；管理员在网页中启用的邮箱会进行后台只读同步。\n保留此窗口，按一次 Ctrl+C 后等待后台服务停止；再次启动仍保留账号与数据。\n日志：{logs}\n"
             )
             if open_browser:
-                try:
-                    opened = webbrowser.open(browser_url, new=2)
-                except (webbrowser.Error, OSError):
-                    opened = False
-                if not opened:
-                    say("未能自动打开浏览器，请手动打开上方地址。")
+                open_browser_page(python, browser_url, logs)
             while True:
-                if any(child.poll() is not None for child in children):
-                    raise LaunchError(
-                        f"有服务意外退出，已停止本次启动的其他服务。请查看 {logs} 中的日志后重启。"
-                    )
+                check_children(children, logs)
                 time.sleep(0.5)
     finally:
         stop_children(children)

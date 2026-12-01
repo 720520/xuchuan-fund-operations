@@ -78,13 +78,22 @@ def session_user(db, token):
 
 
 def memberships(db, user):
-    return list(db.scalars(select(Membership).where(Membership.user_id == user.id)))
+    cache = db.info.setdefault("access_memberships", {})
+    if user.id not in cache:
+        cache[user.id] = list(
+            db.scalars(select(Membership).where(Membership.user_id == user.id))
+        )
+    return cache[user.id]
 
 
 def rights(db, user, manager_id):
+    cache = db.info.setdefault("access_rights", {})
+    cache_key = (user.id, manager_id)
+    if cache_key in cache:
+        return cache[cache_key]
     manager = db.get(Manager, manager_id)
     if not manager:
-        return {
+        permissions = {
             "member": False,
             "read": False,
             "write": False,
@@ -96,6 +105,8 @@ def rights(db, user, manager_id):
             "investor_write": False,
             "roles": [],
         }
+        cache[cache_key] = permissions
+        return permissions
     own = next((m for m in memberships(db, user) if m.manager_id == manager_id), None)
     roles = set(own.roles) if own else set()
     is_admin = "admin" in roles
@@ -113,7 +124,7 @@ def rights(db, user, manager_id):
             .limit(1)
         )
     )
-    return {
+    permissions = {
         "member": own is not None,
         "read": is_admin
         or bool(roles & FULL_READ)
@@ -132,6 +143,8 @@ def rights(db, user, manager_id):
         "investor_write": bool(own) and (is_admin or bool(roles & OPERATORS)),
         "roles": sorted(roles),
     }
+    cache[cache_key] = permissions
+    return permissions
 
 
 def require(db, user, manager_id, action="read", product_id=None):
