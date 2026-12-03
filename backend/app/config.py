@@ -38,6 +38,10 @@ class Settings:
         )
     )
     session_hours: int = 8
+    system_update_socket: str = field(default_factory=lambda: os.getenv("SYSTEM_UPDATE_SOCKET", ""))
+    system_update_admins: tuple[str, ...] = field(default_factory=lambda: tuple(
+        email.strip().lower() for email in os.getenv("SYSTEM_UPDATE_ADMINS", "").split(",") if email.strip()
+    ))
     max_upload: int = field(default_factory=upload_limit)
     max_rows: int = 10000
     # Fixed rollout boundary, not a moving date. Earlier gaps require an

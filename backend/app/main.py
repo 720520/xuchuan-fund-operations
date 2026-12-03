@@ -922,6 +922,8 @@ def create_app(settings=None):
             raise HTTPException(422, str(exc)) from exc
 
     register_auth_routes(app, db, user, settings, row)
+    from .system_updates import register_system_update_routes
+    register_system_update_routes(app, db, user, settings)
 
     register_product_routes(
         app,

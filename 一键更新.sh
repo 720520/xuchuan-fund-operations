@@ -2,7 +2,13 @@
 set -Eeuo pipefail
 umask 077
 
-PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# Read the complete script before Git can replace this file during the update.
+if [[ -z "${XUCHUAN_UPDATE_ROOT:-}" ]]; then
+  XUCHUAN_UPDATE_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  export XUCHUAN_UPDATE_ROOT
+  exec bash -c "$(cat -- "$XUCHUAN_UPDATE_ROOT/一键更新.sh")" -- "$@"
+fi
+PROJECT_DIR="$XUCHUAN_UPDATE_ROOT"
 cd -- "$PROJECT_DIR"
 fail() { printf '更新未完成：%s\n' "$1" >&2; exit 1; }
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
@@ -16,6 +22,7 @@ EOF
   exit 0
 fi
 [[ $# == 0 ]] || fail '不支持此参数；使用 --help 查看说明'
+printf 'XUCHUAN_UPDATE_PHASE=prepare\n'
 for command_name in git docker flock tar gzip sha256sum; do
   command -v "$command_name" >/dev/null || fail "缺少命令：$command_name"
 done
@@ -26,6 +33,9 @@ mkdir -p runtime/deployment
 exec 9>runtime/deployment/update.lock
 flock -n 9 || fail '另一个更新进程正在运行'
 BRANCH="$(git symbolic-ref --quiet --short HEAD)" || fail '当前为 detached HEAD，请切换到发布分支'
+if [[ -n "${XUCHUAN_UPDATE_BRANCH:-}" ]]; then
+  [[ "$BRANCH" == "$XUCHUAN_UPDATE_BRANCH" ]] || fail '当前分支与网页更新配置不一致'
+fi
 COMPOSE=(docker compose --env-file "$PROJECT_DIR/.env" -f "$PROJECT_DIR/compose.yaml")
 "${COMPOSE[@]}" config --quiet
 docker info >/dev/null
@@ -39,6 +49,9 @@ if [[ -f runtime/deployment/commit ]]; then
 fi
 git fetch origin "$BRANCH"
 TARGET_COMMIT="$(git rev-parse FETCH_HEAD)"
+if [[ -n "${XUCHUAN_UPDATE_TARGET:-}" ]]; then
+  [[ "$TARGET_COMMIT" == "$XUCHUAN_UPDATE_TARGET" ]] || fail '远程版本已变化，请在网页重新检查并确认更新'
+fi
 git merge-base --is-ancestor "$PREVIOUS_COMMIT" "$TARGET_COMMIT" \
   || fail '本地分支与远程分叉；请人工处理，不会强制重置'
 API_CONTAINER="$("${COMPOSE[@]}" ps -q api)"
@@ -77,9 +90,11 @@ trap on_exit EXIT
 git merge --ff-only "$TARGET_COMMIT"
 "${COMPOSE[@]}" config --quiet
 printf '构建新版本（此阶段原服务继续运行）……\n'
+printf 'XUCHUAN_UPDATE_PHASE=build\n'
 "${COMPOSE[@]}" build
 
 PHASE=backup
+printf 'XUCHUAN_UPDATE_PHASE=backup\n'
 printf '进入维护窗口，停止写入并备份数据库、原件及配置……\n'
 "${COMPOSE[@]}" stop web api worker
 "${COMPOSE[@]}" exec -T db pg_dump -U xuchuan -d xuchuan -Fc > "$BACKUP_DIR/database.dump"
@@ -97,9 +112,12 @@ tar -tzf "$BACKUP_DIR/archive.tar.gz" > /dev/null
 touch "$BACKUP_DIR/COMPLETE"
 
 PHASE=migrate
+printf 'XUCHUAN_UPDATE_PHASE=migrate\n'
 # 显式执行迁移，避免复用上次已退出的迁移容器。
 "${COMPOSE[@]}" run --rm --no-deps migrate
+printf 'XUCHUAN_UPDATE_PHASE=restart\n'
 bash ./一键部署.sh --no-build --skip-admin
 printf '%s\n' "$TARGET_COMMIT" > runtime/deployment/commit
 PHASE=complete
+printf 'XUCHUAN_UPDATE_PHASE=complete\n'
 printf '\n更新完成：%s\n备份：%s\n请将备份加密复制到另一台受控主机。\n' "$TARGET_COMMIT" "$BACKUP_DIR"

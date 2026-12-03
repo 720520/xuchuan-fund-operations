@@ -1,10 +1,13 @@
 """Isolated update orchestration tests: real Git repos, simulated Docker commands."""
 import os
+import importlib.util
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 MOCK = r'''#!/usr/bin/env python3
@@ -60,9 +63,9 @@ class UpdateTests(unittest.TestCase):
     def git(self, path, *args):
         return subprocess.run(['git', '-C', str(path), *args], check=True, capture_output=True, text=True).stdout.strip()
 
-    def update(self, failure=''):
+    def update(self, failure='', **environment):
         result = subprocess.run(['bash', './一键更新.sh'], cwd=self.repo,
-                                env=dict(self.env, FAIL_PHASE=failure), capture_output=True, text=True)
+                                env=dict(self.env, FAIL_PHASE=failure, **environment), capture_output=True, text=True)
         self.output = result.stdout + result.stderr
         self.commands = self.log.read_text() if self.log.exists() else ''
         return result.returncode
@@ -76,6 +79,31 @@ class UpdateTests(unittest.TestCase):
         subprocess.run(['sha256sum', '--check', '--quiet', 'SHA256SUMS'], cwd=backup, check=True)
         self.assertLess(self.commands.index('stop web api worker'), self.commands.index('pg_dump'))
         self.assertLess(self.commands.index('pg_dump'), self.commands.index('run --rm --no-deps migrate'))
+
+    def test_host_service_drives_real_script_and_persists_success(self):
+        spec = importlib.util.spec_from_file_location('update_service', ROOT / 'deploy/update_service.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        updater = module.Updater(self.repo, 'main')
+
+        def wait():
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                state = updater.snapshot()
+                if state['job']['status'] != 'running':
+                    self.assertEqual(state['job']['status'], 'succeeded', state)
+                    return state
+                time.sleep(0.01)
+            self.fail('updater timed out')
+
+        with patch.dict(os.environ, self.env):
+            updater.dispatch({'action': 'check', 'actor_id': 'test-admin'})
+            target = wait()['release']['target']
+            updater.dispatch({'action': 'update', 'actor_id': 'test-admin', 'target': target})
+            state = wait()
+        self.assertEqual(state['current'], target)
+        self.assertEqual(state['job']['phase'], 'complete')
+        self.assertTrue(list((self.repo / 'runtime/backups').glob('*/COMPLETE')))
 
     def test_build_failure_does_not_stop_services(self):
         self.assertNotEqual(self.update('build'), 0)
@@ -99,6 +127,22 @@ class UpdateTests(unittest.TestCase):
         self.assertNotEqual(self.update(), 0)
         self.assertEqual(self.commands, '')
         self.assertEqual((self.repo / 'version.txt').read_text(), 'local-edit')
+
+    def test_changed_remote_target_is_rejected_before_build_or_stop(self):
+        self.assertNotEqual(self.update(XUCHUAN_UPDATE_TARGET='f' * 40, XUCHUAN_UPDATE_BRANCH='main'), 0)
+        self.assertNotIn(' build', self.commands)
+        self.assertNotIn('stop web api worker', self.commands)
+        self.assertEqual((self.repo / 'version.txt').read_text(), 'old')
+
+    def test_wrong_release_branch_is_rejected(self):
+        self.assertNotEqual(self.update(XUCHUAN_UPDATE_BRANCH='other'), 0)
+        self.assertNotIn('stop web api worker', self.commands)
+
+    def test_running_script_survives_its_own_replacement(self):
+        (self.origin / '一键更新.sh').write_text('#!/bin/bash\nexit 42\n')
+        self.git(self.origin, 'commit', '-am', 'replace updater in next version')
+        self.assertEqual(self.update(), 0, self.output)
+        self.assertTrue(list((self.repo / 'runtime/backups').glob('*/COMPLETE')))
 
     def test_diverged_branch_is_rejected_without_replacing_code(self):
         self.git(self.repo, 'config', 'user.email', 'test@example.invalid')

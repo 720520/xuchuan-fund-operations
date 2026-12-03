@@ -40,13 +40,21 @@ services:
     build: .
     command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000", --no-proxy-headers]
     restart: unless-stopped
-    environment: *app_env
+    environment:
+      <<: *app_env
+      SYSTEM_UPDATE_SOCKET: ${SYSTEM_UPDATE_SOCKET:-}
+      SYSTEM_UPDATE_ADMINS: ${SYSTEM_UPDATE_ADMINS:-}
     depends_on:
       migrate: {condition: service_completed_successfully}
     init: true
     read_only: true
     tmpfs: [/tmp]
-    volumes: [archive_data:/data/archive]
+    volumes:
+      - archive_data:/data/archive
+      - type: bind
+        source: ./runtime/update-socket
+        target: /run/xuchuan-update
+        read_only: true
     healthcheck:
       test:
         [

@@ -20,6 +20,7 @@ import { NavPage } from "./pages/NavPage";
 import { ExceptionsPage } from "./pages/ExceptionsPage";
 import { AuditPage } from "./pages/AuditPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { SystemUpdatePage } from "./pages/SystemUpdatePage";
 import { MailPage } from "./pages/MailPage";
 import { MailDetailView } from "./components/mail-detail-view";
 import { MailFollowup } from "./components/mail-followup";
@@ -800,6 +801,7 @@ function Workspace({
               {view === "audit" && (
                 <AuditPage records={auditState.data} error={auditState.error} />
               )}
+              {view === "system-update" && perm?.admin && <SystemUpdatePage key={managerId} managerId={managerId} />}
               {view === "settings" && (
                 <SettingsPage
                   isAdmin={Boolean(perm?.admin)}
