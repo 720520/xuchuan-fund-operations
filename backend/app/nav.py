@@ -86,7 +86,19 @@ def add_nav(
             )
         )
         if prior:
-            return prior
+            if prior.product_id == product.id and prior.share_id == share.id:
+                return prior
+            from .models import ProductCodeAlias
+            old_product = db.get(Product, prior.product_id)
+            alias = db.get(ProductCodeAlias, (manager_id, old_product.code))
+            if not alias or alias.source_product_id != old_product.id or (alias.product_id, alias.share_id) != (product.id, share.id):
+                raise HTTPException(409, '原净值归属不同，须先核对份额代码归属')
+            # Preserve the original immutable observation and append a corrected
+            # attribution under a stable key. Replays remain idempotent.
+            row_key = 'share-merge:' + prior.id
+            corrected = db.scalar(select(NavRecord).where(NavRecord.document_id == document.id, NavRecord.row_key == row_key))
+            if corrected:
+                return corrected
     # Valuation summaries only fill empty dates; never replace an existing
     # published or manually selected value, even when a source arrives late.
     if valuation_source and db.get(EffectiveNav, (share.id, values["valuation_date"])):
@@ -335,9 +347,25 @@ def process_document(db, settings, document, actor=None):
         return job
     imported = []
     for item in result["records"]:
-        query = select(Product).where(Product.manager_id == document.manager_id)
+        from .product_identity import share_alias
+        try:
+            alias = share_alias(db, document.manager_id, item.get('product_code'),
+                                item.get('product_name'), item.get('share_class'))
+        except ValueError as exc:
+            result['errors'].append({'row':item['row_key'], 'reason':str(exc), 'candidate':item})
+            continue
+        query = select(Product).where(Product.manager_id == document.manager_id,
+                                      Product.lifecycle_status != 'archived')
         matched_by_name = False
-        if document.product_id:
+        if alias:
+            from .models import ProductCodeAlias
+            mapping = db.get(ProductCodeAlias, (document.manager_id, item['product_code']))
+            if document.product_id and document.product_id not in {alias[0].id, mapping.source_product_id}:
+                result['errors'].append({'row':item['row_key'], 'reason':'指定产品与份额代码归属不一致'})
+                continue
+            query = query.where(Product.id == alias[0].id)
+            matched_by_name = True
+        elif document.product_id:
             query = query.where(Product.id == document.product_id)
         elif item.get("product_code"):
             query = query.where(Product.code == item["product_code"])
@@ -355,6 +383,7 @@ def process_document(db, settings, document, actor=None):
                     select(Product).where(
                         Product.manager_id == document.manager_id,
                         Product.name == item["product_name"],
+                        Product.lifecycle_status != 'archived',
                     )
                 )
             )
@@ -550,4 +579,3 @@ def performance(records):
             }
         )
     return result
-

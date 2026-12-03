@@ -600,6 +600,26 @@ button:disabled {
     serif;
   color: #535d49;
 }
+.nav-candidate-card {
+  display: block;
+  cursor: default;
+  min-width: 0;
+}
+.nav-candidate-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  cursor: pointer;
+}
+.nav-candidate-choice > div { min-width: 0; }
+.nav-candidate-choice input { margin-top: 6px; }
+.nav-candidate-evidence { margin-top: 14px; }
+.nav-candidate-source { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; overflow-wrap: anywhere; }
+.nav-candidate-source p { margin: 8px 0; font-size: 14px; }
+.nav-candidate-source .row-actions { margin-top: 10px; flex-wrap: wrap; }
+.nav-update-hint { display: inline-block; background: #f6edd8; color: #805a21; border-radius: 5px; padding: 4px 8px; font-size: 13px; }
+.nav-other-sources { margin-top: 12px; }
+.nav-other-sources summary { cursor: pointer; font-size: 13px; color: #535d49; }
 .assignment-panel {
   border-top: 1px solid var(--border);
   padding-top: 15px;

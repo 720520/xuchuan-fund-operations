@@ -520,7 +520,7 @@ def register_position_change_routes(app, db, user, settings, get_document):
         matters = []
         for link in session.scalars(select(PositionChangeMatter).where(PositionChangeMatter.change_id == change.id, PositionChangeMatter.rejected.is_(False))):
             matter = session.get(BusinessMatter, link.matter_id)
-            matters.append({'id': matter.id, 'revision': matter.revision, 'business_type': matter.business_type, 'work_status': matter.work_status, 
+            matters.append({'id': matter.id, 'revision': matter.revision, 'business_type': matter.business_type, 'work_status': matter.work_status,
                 'confirmation_date': matter.confirmation_date, 'confirmed_shares': str(matter.confirmed_shares) if matter.confirmed_shares is not None else None,
                 'confirmed_amount': str(matter.confirmed_amount) if matter.confirmed_amount is not None else None})
         product = session.get(Product, change.product_id)

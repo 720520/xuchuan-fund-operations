@@ -30,6 +30,71 @@ STATES = {"queued", "retry_wait", "succeeded", "needs_review", "unsupported"}
 RETRY_DELAYS = (60, 300)
 
 
+def source_allowed(session, document, *, sources=None):
+    """Holding statements have their own routing category; respect manual stops."""
+    pending, seen = [document], set()
+    get = sources.get if sources is not None else session.get
+    while pending:
+        doc = pending.pop()
+        if not doc or doc.id in seen:
+            continue
+        seen.add(doc.id)
+        material = get(DocumentMaterial, doc.id)
+        if material and material.organization_source == "manual" and material.category != "subscription_redemption":
+            return False
+        mail = (sources.mail_for_document(doc.id) if sources is not None else
+                session.scalar(select(MailItem).where(MailItem.document_id == doc.id)))
+        if mail and (mail.classification_source or "").startswith("manual") and (
+                mail.handling_mode == "archive" or mail.category != "investor_redemption"):
+            return False
+        for parent in {doc.parent_id, (doc.metadata_json or {}).get("archive_document_id")} - {None}:
+            pending.append(get(Document, parent))
+    return True
+
+
+def position_candidates(job):
+    return [row["candidate"] for row in (job.rows or [])
+            if row.get("status") == "error" and row.get("error_code") == "product_not_found"
+            and isinstance(row.get("candidate"), dict)]
+
+
+def queue_retry(session, job, actor=None, *, product_id=None):
+    # Keep successful row outcomes and attempt history; retry only unresolved rows.
+    job.status, job.attempts, job.next_retry_at = "queued", 0, None
+    job.retry_round += 1
+    job.completed_at = None
+    job.error_code, job.error_message = None, ""
+    job.updated_at, job.revision = now(), job.revision + 1
+    audit(session, actor, job.manager_id, "position_import.retry_requested", job.id, {
+        "document_id": job.document_id, "retry_round": job.retry_round, "revision": job.revision,
+        **({"product_id": product_id, "via": "product_confirmed"} if product_id else {}),
+    })
+
+
+def requeue_product_positions(session, actor, product, get_document):
+    from .product_candidates import matches_product
+    from .security import rights
+    if actor and not rights(session, actor, product.manager_id)["investor_write"]:
+        return []
+    documents = []
+    for job in session.scalars(select(PositionImportJob).where(
+            PositionImportJob.manager_id == product.manager_id,
+            PositionImportJob.status == "needs_review").with_for_update()):
+        if not any(matches_product(session, job, c, product) for c in position_candidates(job)):
+            continue
+        try:
+            document = get_document(session, actor, job.document_id)
+        except HTTPException as exc:
+            if exc.status_code == 403:
+                continue
+            raise
+        if (document.product_id and document.product_id != product.id) or not source_allowed(session, document):
+            continue
+        queue_retry(session, job, actor, product_id=product.id)
+        documents.append(document.id)
+    return documents
+
+
 def lock_position_manager(session, manager_id, *, skip_locked=False):
     return session.scalar(select(Manager).where(Manager.id == manager_id)
                           .with_for_update(skip_locked=skip_locked))
@@ -61,16 +126,21 @@ def _legacy_state(session, document):
     return "needs_review", summary, "legacy_review", "历史导入结果需核对；已存在的快照不会自动重放"
 
 
-def discover_position_jobs(session, limit=50):
-    """Anti-join *before* limit: handled originals never occupy the next batch."""
-    candidates = list(session.execute(select(Document, MailItem).join(
+def undiscovered_positions():
+    return select(Document, MailItem).join(
         MailItem, MailItem.document_id == Document.parent_id,
     ).where(
         Document.filename.ilike("%.xlsx"),
         or_(MailItem.title.contains("投资人份额"), MailItem.title.contains("投资者份额"),
             Document.filename.contains("投资人份额"), Document.filename.contains("投资者份额")),
         ~exists(select(PositionImportJob.id).where(PositionImportJob.document_id == Document.id)),
-    ).order_by(Document.received_at, Document.id).limit(min(limit, 50))))
+    )
+
+
+def discover_position_jobs(session, limit=50):
+    """Anti-join *before* limit: handled originals never occupy the next batch."""
+    candidates = list(session.execute(undiscovered_positions()
+        .order_by(Document.received_at, Document.id).limit(min(limit, 50))))
     created = 0
     for document, mail in candidates:
         if not lock_position_manager(session, document.manager_id, skip_locked=True):
@@ -158,6 +228,11 @@ def process_position_job(session, settings, job_id, *, at=None):
     try:
         # Savepoint keeps the attempt result even when the entire file rolls back.
         with session.begin_nested():
+            if not source_allowed(session, document):
+                job.status, job.error_code = "needs_review", "source_stopped"
+                job.error_message = "来源已按人工决定停止处理，请先核对分类"
+                _finish_attempt(session, job, timestamp)
+                return job
             content = read_verified(settings, document, action="解析")
             records = _position_rows(content)
             if records is None:
@@ -344,13 +419,6 @@ def register_position_import_routes(app, db, user, get_document):
             raise HTTPException(409, "任务已变化，请刷新后重试")
         if job.status not in {"needs_review", "unsupported"}:
             raise HTTPException(409, "仅待核对或不支持的任务可人工重试")
-        job.status, job.attempts, job.next_retry_at = "queued", 0, None
-        job.retry_round += 1
-        job.completed_at = None
-        job.error_code, job.error_message = None, ""
-        job.updated_at, job.revision = now(), job.revision + 1
-        audit(session, actor, job.manager_id, "position_import.retry_requested", job.id, {
-            "document_id": job.document_id, "retry_round": job.retry_round, "revision": job.revision,
-        })
+        queue_retry(session, job, actor)
         session.flush()
         return result(session, actor, job, detail=True)

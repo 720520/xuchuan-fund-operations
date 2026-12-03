@@ -15,7 +15,7 @@ def total_share(db, product_id):
 
 def selected_valuation_nav(db, settings, selection, actor=None, *, allow_history=False):
     from .nav import add_nav
-    from .valuations import lock_manager, processing_allowed
+    from .valuations import lock_manager, processing_allowed, resolve_valuation_product
 
     lock_manager(db, selection.manager_id)
     if selection.status != 'ready' or not selection.snapshot_id:
@@ -46,6 +46,9 @@ def selected_valuation_nav(db, settings, selection, actor=None, *, allow_history
     from .valuation_parser import parse_valuation
     try:
         verified = parse_valuation(document.filename, read_verified(settings, document, action='估值净值入库'), settings.max_rows)
+        verified_product = resolve_valuation_product(db, document, verified)
+        if not verified_product or verified_product.id != product.id:
+            raise ValueError('原件产品归属与已选估值不一致，请核对')
     except ValueError as exc:
         return {'status': 'validation_review', 'record_ids': [], 'error': str(exc)}
     summary = snapshot.payload['summary']

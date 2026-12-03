@@ -113,8 +113,10 @@ def extract_tables(filename, content, max_rows=10000):
                 raise ValueError("工作表数量超限")
             total_rows = 0
             for sheet in book:
-                if (sheet.max_row or 0) > max_rows or (sheet.max_column or 0) > 200:
-                    raise ValueError("工作表超出行列限制")
+                # Custodian exports can carry a stale <dimension> even though
+                # later rows/columns are present. Read actual cells and enforce
+                # limits below instead of trusting that cached range.
+                sheet.reset_dimensions()
                 rows = []
                 for i, row in enumerate(sheet.iter_rows(values_only=True)):
                     total_rows += 1
@@ -123,6 +125,10 @@ def extract_tables(filename, content, max_rows=10000):
                     if i >= max_rows or len(row) > 200:
                         raise ValueError("工作表超出行列限制")
                     rows.append(row)
+                # With unknown dimensions openpyxl emits variable-width rows.
+                # Preserve the rectangular table contract for existing adapters.
+                width = max(map(len, rows), default=0)
+                rows = [tuple(row) + (None,) * (width - len(row)) for row in rows]
                 yield sheet.title, rows
         finally:
             book.close()

@@ -6,6 +6,7 @@ import { MailWorkspace } from "../mail-workspace";
 import { MailRoutingPanel } from "../components/mail-routing-panel";
 import { ErrorNote, PageTitle } from "../components/workspace-primitives";
 import { Button } from "../components/ui/button";
+import { MailIntakePanel } from "../components/mail-intake-panel";
 
 type MailPageProps = {
   managerId: string;
@@ -16,6 +17,10 @@ type MailPageProps = {
   revision: number;
   canWrite: boolean;
   canManageShares: boolean;
+  canReviewIntake: boolean;
+  onOpenProduct: (id: string) => void;
+  onOpenResults: () => void;
+  onOpenExceptions: () => void;
   target: { itemId: string; request: number } | null;
   renderDetail: (item: MailItem) => ReactNode;
   onUpload: () => void;
@@ -36,6 +41,10 @@ export function MailPage({
   revision,
   canWrite,
   canManageShares,
+  canReviewIntake,
+  onOpenProduct,
+  onOpenResults,
+  onOpenExceptions,
   target,
   renderDetail,
   onUpload,
@@ -61,6 +70,9 @@ export function MailPage({
         )}
       </PageTitle>
       <ErrorNote error={documentsError} />
+      {canReviewIntake && <MailIntakePanel key={managerId} managerId={managerId} revision={revision}
+        canWrite={canWrite && canManageShares} onChanged={onChanged} onOpenProduct={onOpenProduct}
+        onOpenResults={onOpenResults} onOpenExceptions={onOpenExceptions} />}
       <MailWorkspace
         key={managerId}
         base={base}

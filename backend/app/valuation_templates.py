@@ -19,6 +19,9 @@ def ledger_layout(filename, rows):
         raise ValueError('尚未适配该四级估值表头，请核对托管模板')
     titles=[str(r[0]).strip() for r in rows[:header] if r]
     h=rows[header]
+    from .valuation_swhy import HEADER as SWHY_FULL_HEADER, normalize as normalize_swhy
+    if matches(h, SWHY_FULL_HEADER):
+        return normalize_swhy(filename, rows, header)
     from .valuation_ebscn import HEADER as EBSCN_HEADER, normalize as normalize_ebscn
     if matches(h, EBSCN_HEADER):
         return normalize_ebscn(filename,rows,header)
@@ -91,8 +94,8 @@ def ledger_layout(filename, rows):
                 new=list(old)+[None]*max(0,17-len(old))
             label=str(new[0] or '').strip()
             if label=='单位净值':new[0]='今日单位净值'
-            elif label.startswith('－－单位净值其中['):
-                new[0]=label.replace('－－单位净值其中[','－－今日单位净值其中[',1)
+            elif re.match(r'^[-－—–]{2,}单位净值其中\[', label):
+                new[0]=re.sub(r'^[-－—–]{2,}单位净值其中\[', '－－今日单位净值其中[', label, count=1)
             normalized[i]=new
         rows=normalized
     return rows,header,code,name,day,version

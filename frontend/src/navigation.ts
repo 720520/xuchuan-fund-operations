@@ -6,14 +6,14 @@ export const workspaceSections = [
   { id: "mail", label: "邮件", views: [{ id: "mail", label: "邮件中心" }] },
   { id: "business", label: "业务", views: [{ id: "business", label: "申赎业务" }, { id: "opening", label: "开户资料包" }] },
   { id: "archive", label: "档案", views: [{ id: "upload", label: "文件档案" }] },
-  { id: "settings", label: "设置", views: [{ id: "settings", label: "组织与权限" }, { id: "audit", label: "业务留痕" }] },
+  { id: "settings", label: "设置", views: [{ id: "settings", label: "组织与权限" }, { id: "system-update", label: "系统更新" }, { id: "audit", label: "业务留痕" }] },
 ];
 
 export function canOpenView(view: string, permissions: Permissions = {}) {
   if (["mail", "upload", "opening"].includes(view)) return Boolean(permissions.archive);
   if (view === "business") return Boolean(permissions.investor_read);
   if (view === "exceptions") return Boolean(permissions.member);
-  if (view === "settings") return Boolean(permissions.admin);
+  if (view === "settings" || view === "system-update") return Boolean(permissions.admin);
   if (view === "audit") return Boolean(permissions.archive || permissions.admin);
   if (view === "products") return Boolean(permissions.read || permissions.admin);
   return Boolean(permissions.read);

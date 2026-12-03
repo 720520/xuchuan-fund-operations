@@ -189,4 +189,3 @@ export function MailDetailView({ item, canDownload, canWrite = false, revision =
     </div>
   );
 }
-

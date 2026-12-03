@@ -29,6 +29,15 @@ from .trading_calendar import (
 
 
 def build_product(session, manager_id, data):
+    from .models import ProductCodeAlias
+    from .valuations import lock_manager
+    lock_manager(session, manager_id)
+    if session.get(ProductCodeAlias, (manager_id, data.code)):
+        raise HTTPException(409, '此代码已确认为已有产品的份额代码，请关联已有产品')
+    if data.shares and all(name.endswith('类') for name in data.shares) and session.scalar(
+            select(Product.id).where(Product.manager_id == manager_id, Product.name == data.name,
+                                     Product.lifecycle_status != 'archived')):
+        raise HTTPException(409, '同名产品已建档，请将分类份额关联已有产品，不要另建产品')
     product = Product(manager_id=manager_id, **data.model_dump(exclude={"shares"}))
     session.add(product)
     session.flush()

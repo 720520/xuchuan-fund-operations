@@ -5,6 +5,8 @@ import { PositionImportPanel } from "./components/position-import-panel";
 import { BusinessInvestors } from "./components/business-investors";
 import { ArchivePage } from "./pages/ArchivePage";
 import { EvidencePreview } from "./components/evidence-preview";
+import { NavCandidateCard } from "./components/nav-candidate-card";
+import { candidateDocument } from "./nav-evidence";
 import { DocumentPreview } from "./components/document-preview";
 import { type ReceiptPolicy } from "./receipt-settings";
 import { availableSections, sectionForView } from "./navigation";
@@ -18,6 +20,7 @@ import { NavPage } from "./pages/NavPage";
 import { ExceptionsPage } from "./pages/ExceptionsPage";
 import { AuditPage } from "./pages/AuditPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { SystemUpdatePage } from "./pages/SystemUpdatePage";
 import { MailPage } from "./pages/MailPage";
 import { MailDetailView } from "./components/mail-detail-view";
 import { MailFollowup } from "./components/mail-followup";
@@ -80,7 +83,6 @@ import {
   put,
   useResource,
   number,
-  sourceLabel,
   stageLabel,
   taskLabel,
   timestamp,
@@ -371,12 +373,6 @@ function Workspace({
     refresh();
   };
   useEffect(() => {
-    const id = setInterval(() => {
-      if (!document.hidden) refresh();
-    }, 15000);
-    return () => clearInterval(id);
-  }, []);
-  useEffect(() => {
     setSelectedProduct("");
     setSelectedShare("");
     setModal(null);
@@ -517,9 +513,9 @@ function Workspace({
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="sync-note" title="业务数据每 15 秒刷新">
+          <div className="sync-note" title="保存后更新；后台新数据请点击右上角刷新">
             <i />
-            <span className="sync-note-label">业务数据每 15 秒刷新</span>
+            <span className="sync-note-label">保存后更新 · 按需刷新</span>
           </div>
           <div className="user">
             <span className="avatar">{me.name.slice(0, 1)}</span>
@@ -744,6 +740,10 @@ function Workspace({
                   revision={revision}
                   canWrite={Boolean(perm?.write)}
                   canManageShares={Boolean(perm?.investor_write)}
+                  canReviewIntake={Boolean(perm?.investor_read)}
+                  onOpenProduct={(id) => { setDetailProductId(id); setDetailReturnView("mail"); go("product-detail"); }}
+                  onOpenResults={() => go("nav")}
+                  onOpenExceptions={() => go("exceptions")}
                   target={mailTarget}
                   renderDetail={(item) => (
                     <MailDetailView
@@ -778,6 +778,11 @@ function Workspace({
               />}
               {view === "exceptions" && (
                 <ExceptionsPage
+                  key={managerId}
+                  managerId={managerId}
+                  revision={revision}
+                  canRetryExtraction={Boolean(perm?.archive && perm?.investor_read && perm?.write && perm?.investor_write)}
+                  onUpdated={refresh}
                   canWrite={Boolean(perm?.write)}
                   canArchive={Boolean(perm?.archive)}
                   canReadInvestors={Boolean(perm?.investor_read)}
@@ -796,6 +801,7 @@ function Workspace({
               {view === "audit" && (
                 <AuditPage records={auditState.data} error={auditState.error} />
               )}
+              {view === "system-update" && perm?.admin && <SystemUpdatePage key={managerId} managerId={managerId} />}
               {view === "settings" && (
                 <SettingsPage
                   isAdmin={Boolean(perm?.admin)}
@@ -921,7 +927,7 @@ function Workspace({
                 : `${manager?.name || "账号设置"} · 所有操作均会留痕`}
             </DialogDescription>
           </DialogHeader>
-          {modal?.kind === "processing-review" && <ProcessingReviews key={`${managerId}:${modal.selection.day}:${modal.selection.stage}`} managerId={managerId} selection={modal.selection} revision={revision} canDownload={Boolean(perm?.download)} onOpenTask={task => setModal({ kind: "task", task })} onOpenExceptions={() => { setModal(null); go("exceptions"); }} />}
+          {modal?.kind === "processing-review" && <ProcessingReviews key={`${managerId}:${modal.selection.day}:${modal.selection.stage}`} managerId={managerId} selection={modal.selection} revision={revision} canDownload={Boolean(perm?.download)} canWrite={Boolean(perm?.write && perm?.investor_write)} onOpenTask={task => setModal({ kind: "task", task })} onOpenExceptions={() => { setModal(null); go("exceptions"); }} />}
           {modal?.kind === "mail-detail" && (
             <MailDetailView key={modal.item.id} item={modal.item} canDownload={Boolean(perm?.download)} canWrite={Boolean(perm?.write)} revision={revision} onChanged={refresh} />
           )}
@@ -1318,9 +1324,12 @@ function TaskDetail({
   onConfirmCandidate: (candidate: Candidate, documentId: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
-  const sourceIds = [...new Set([task.payload.document_id, ...task.candidates.map(candidate => candidate.document_id)].filter((id): id is string => Boolean(id)))];
-  const sourceDocuments = sourceIds.map(id => ({ id, filename: documents.find(document => document.id === id)?.filename || "净值来源材料" }));
+  const evidence = task.candidates.flatMap(candidate => candidate.evidence || []);
+  const sourceIds = [...new Set([task.payload.document_id, ...task.candidates.map(candidate => candidate.document_id), ...evidence.map(source => source.document_id)].filter((id): id is string => Boolean(id)))];
+  const sourceDocuments = sourceIds.map(id => ({ id, filename: evidence.find(source => source.document_id === id)?.filename || (task.source_document?.id === id ? task.source_document.filename : null) || documents.find(document => document.id === id)?.filename || "来源材料" }));
+  const [previewDocument, setPreviewDocument] = useState("");
   const isNavReview = ["parse", "validation", "conflict"].includes(task.kind);
+  const isValuationReview = task.material_kind === "valuation";
   const [error, setError] = useState(""),
     [selected, setSelected] = useState(""),
     [reversal, setReversal] = useState(false);
@@ -1335,14 +1344,14 @@ function TaskDetail({
     <div className="task-detail">
       <div className="task-context">
         <Status state={task.status} />
-        <strong>{taskLabel(task.kind, task.payload)}</strong>
+        <strong>{isValuationReview ? "估值表待核对" : taskLabel(task.kind, task.payload)}</strong>
         <span>
           {task.product_name} · {task.valuation_date || "待核对日期"}
         </span>
         <small>当前牌照成员均可直接处理，提交时记录实际账号。</small>
       </div>
       <div className={isNavReview ? "nav-review-layout" : ""}>
-      {isNavReview && <EvidencePreview documents={sourceDocuments} canDownload={manager.permissions.archive && manager.permissions.download} />}
+      {isNavReview && <EvidencePreview documents={selected && !previewDocument && !candidateDocument(task.candidates.find(r => r.id === selected)) ? [] : sourceDocuments} documentId={previewDocument} onDocumentChange={setPreviewDocument} canDownload={manager.permissions.archive && manager.permissions.download} />}
       <div className="nav-review-controls">
       <ErrorNote error={error} />
       {task.payload.errors?.map((e, i) => (
@@ -1366,7 +1375,7 @@ function TaskDetail({
         (task.mail_item_category !== "investor_redemption" || manager.permissions.investor_read) && (
           <Button variant="outline" onClick={() => onOpenMail(task.mail_item_id!)}>
             <Mail />
-            查看原始邮件
+            {evidence.length ? "查看异常关联邮件" : "查看原始邮件"}
           </Button>
         )}
       {task.status !== "resolved" && task.kind !== "investor_share" && task.mail_item_id && canWrite &&
@@ -1394,37 +1403,14 @@ function TaskDetail({
         <>
           {(task.kind === "conflict" || task.kind === "validation") && (
             <>
+              <p className="inline-note">请核对份额类别、估值日期及来源邮件的更正说明。标题中的更新提示仅供核对，收到较晚或字段齐全均不代表已经确认有效。选择候选后，左侧切换到对应原件。</p>
               <div className="candidate-list">
-                {task.candidates.map((r) => (
-                  <label
-                    key={r.id}
-                    className={"candidate-card " + (selected === r.id ? "selected" : "")}
-                  >
-                    <input
-                      name="candidate"
-                      type="radio"
-                      value={r.id}
-                      checked={selected === r.id}
-                      onChange={() => setSelected(r.id)}
-                      disabled={!canProcess}
-                    />
-                    <div>
-                      <span className="candidate-nav">{number(r.unit_nav, 6)}</span>
-                      <small>
-                        {sourceLabel(r.source)} · {timestamp(r.received_at)}
-                      </small>
-                      <small>
-                        规模 {number(r.net_assets, 2)} 元 / 总份额 {number(r.total_shares, 4)}
-                      </small>
-                      {r.validation.map((v) => (
-                        <p className="parse-error" key={v.rule}>
-                          {v.message}
-                          {!v.overridable ? "（不可豁免）" : ""}
-                        </p>
-                      ))}
-                    </div>
-                  </label>
-                ))}
+                {task.candidates.map(r => <NavCandidateCard key={r.id} candidate={r}
+                  selected={selected === r.id} disabled={!canProcess}
+                  canArchive={manager.permissions.archive} canDownload={manager.permissions.download}
+                  canReadInvestors={manager.permissions.investor_read}
+                  onSelect={() => { setSelected(r.id); setPreviewDocument(candidateDocument(r) || ""); }}
+                  onPreview={setPreviewDocument} onOpenMail={onOpenMail} />)}
               </div>
               {canProcess && (
                 <ActionForm
@@ -1512,10 +1498,13 @@ function TaskDetail({
             </div>
           )}
           {canProcess && !registrationCandidate && ["parse", "validation"].includes(task.kind) && (
+            <>
+            {isValuationReview && <p className="inline-note">这是估值表核对事项。请向托管方取得包含缺失汇总项或明细的完整估值表，再上传补充材料；如果原件已完整，可重新解析。补录净值不能补齐估值表，也不能解除此异常。</p>}
             <div className="row-actions">
+              {isValuationReview ? canWrite && <Button variant="outline" onClick={onUpload}>上传完整估值表</Button> :
               <Button variant="outline" onClick={() => setEditing(value => !value)}>
                 {editing ? "收起补录" : "在此补齐净值"}
-              </Button>
+              </Button>}
               {task.payload.document_id && (
                 <Button
                   variant="ghost"
@@ -1532,8 +1521,9 @@ function TaskDetail({
                 </Button>
               )}
             </div>
+            </>
           )}
-          {editing && canProcess && <NavForm key={task.id + task.revision} managerId={manager.id} products={products} task={task} suggestedDate={suggestedDate} done={done} />}
+          {editing && canProcess && !isValuationReview && <NavForm key={task.id + task.revision} managerId={manager.id} products={products} task={task} suggestedDate={suggestedDate} done={done} />}
           {task.kind === "missing" && (
             <>
               <p className="inline-note">

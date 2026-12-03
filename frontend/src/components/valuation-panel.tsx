@@ -75,6 +75,7 @@ export function ValuationPanel({ productId, revision, canWrite, onOpenMail, onSa
         <div><span>单位净值</span><strong>{number(summary.unit_nav, 4)}</strong><small>{summary.daily_return === null ? "原表未提供日增长率" : `原表日增长率 ${number(Number(summary.daily_return) * 100, 4)}%`}</small></div>
         <div><span>保证金 / 净资产</span><strong>{margin == null ? "未列示" : pct(Number(margin) / Number(summary.net_assets))}</strong><small>保证金余额 {amount(margin)} 万元</small></div>
       </div>
+      {payload.summary_derivations?.liabilities && <p className="valuation-note">负债合计 0 元（经勾稽推导）。{payload.summary_derivations.liabilities.reason}</p>}
       <div className="valuation-tabs" role="tablist" aria-label="估值明细视图">{[["overview", "资金与净值"], ["holdings", "持仓明细"], ["changes", "日间变化"]].map(([key, label]) => <button type="button" role="tab" id={`${viewId}-tab-${key}`} aria-controls={`${viewId}-content`} aria-selected={tab === key} key={key} onClick={() => setTab(key)}>{label}</button>)}</div>
       <div id={`${viewId}-content`} role="tabpanel" aria-labelledby={`${viewId}-tab-${tab}`}>
         {tab === "overview" && <div className="valuation-columns">

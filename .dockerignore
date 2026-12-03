@@ -26,3 +26,9 @@ backend/tests
 compose*.yaml
 一键启动.sh
 一键部署.sh
+一键更新.sh
+tmp
+outputs
+backups
+.agents
+.codex

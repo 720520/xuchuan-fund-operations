@@ -15,18 +15,19 @@ import tarfile
 import zipfile
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 from fastapi import Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 import rarfile
 
 from .db import now
 from .exceptions import find_issue, open_issue, resolve_issue
-from .models import (ArchiveExtractionJob, Document, DocumentMaterial, DocumentMaterialProduct,
+from .models import (ArchiveExtractionJob, Document, DocumentMaterial, DocumentMaterialProduct, ExceptionTask,
                      MailItem, ParseJob, Product, Investor, DocumentMaterialInvestor, LogicalMaterial, MaterialScope, Manager)
 from .security import audit, require
 from .storage import read_verified
@@ -433,7 +434,83 @@ class RetryExtraction(BaseModel):
     password: str | None = Field(default=None, max_length=256)
 
 
+class BatchRetryExtraction(BaseModel):
+    scope: Literal['day', 'pending_exceptions'] = 'day'
+    day: date | None = None
+
+    @model_validator(mode='after')
+    def check_scope(self):
+        if (self.scope == 'day') != (self.day is not None):
+            raise ValueError('按日重试须指定日期；异常中心重试不接受日期')
+        return self
+
+
+BATCH_RETRY_LIMIT = 500
+
+
+def batch_retry_query(manager_id, day):
+    # Passwords require a per-package input; a resolved issue is a deliberate
+    # manual disposition and must not be reopened by a bulk action.
+    query = select(ArchiveExtractionJob).where(
+        ArchiveExtractionJob.manager_id == manager_id,
+        ArchiveExtractionJob.status == 'needs_review',
+        ~func.coalesce(ArchiveExtractionJob.error, '').contains('密码'),
+        ~exists(select(ExceptionTask.id).where(
+            ExceptionTask.manager_id == manager_id,
+            ExceptionTask.dedup_key == 'archive-extraction:' + ArchiveExtractionJob.document_id,
+            ExceptionTask.status == 'resolved',
+        )),
+    )
+    if day is not None:
+        from .processing_progress import day_bounds
+        start, end = day_bounds(day)
+        return query.where(ArchiveExtractionJob.updated_at >= start, ArchiveExtractionJob.updated_at < end)
+    # The exception center includes history, but only jobs with a pending
+    # extraction issue belong to that queue. Do not act on unrelated jobs.
+    return query.where(exists(select(ExceptionTask.id).where(
+        ExceptionTask.manager_id == manager_id,
+        ExceptionTask.kind == 'archive_extraction',
+        ExceptionTask.dedup_key == 'archive-extraction:' + ArchiveExtractionJob.document_id,
+        ExceptionTask.status != 'resolved',
+    )))
+
+
 def register_extraction_routes(app, db, user, settings, get_document):
+    @app.get('/api/managers/{manager_id}/archive-extractions/pending-retry')
+    def pending_retry(manager_id: str, actor=Depends(user), session=Depends(db, scope='function')):
+        require(session, actor, manager_id, 'archive')
+        require(session, actor, manager_id, 'investor_read')
+        count = session.scalar(select(func.count()).select_from(batch_retry_query(manager_id, None).subquery()))
+        return {'count': count, 'limit': BATCH_RETRY_LIMIT}
+
+    @app.post('/api/managers/{manager_id}/archive-extractions/retry-batch')
+    def retry_batch(manager_id: str, data: BatchRetryExtraction, actor=Depends(user), session=Depends(db, scope='function')):
+        require(session, actor, manager_id, 'archive')
+        require(session, actor, manager_id, 'investor_read')
+        require(session, actor, manager_id, 'write')
+        require(session, actor, manager_id, 'investor_write')
+        jobs = list(session.scalars(batch_retry_query(manager_id, data.day)
+            .order_by(ArchiveExtractionJob.updated_at, ArchiveExtractionJob.id)
+            .limit(BATCH_RETRY_LIMIT).with_for_update(skip_locked=True)))
+        queued = skipped = 0
+        for job in jobs:
+            get_document(session, actor, job.document_id)
+            revision = job.revision
+            changed = session.execute(update(ArchiveExtractionJob).where(
+                ArchiveExtractionJob.id == job.id,
+                ArchiveExtractionJob.revision == revision,
+                ArchiveExtractionJob.status == 'needs_review',
+            ).values(status='queued', revision=revision + 1, error=None,
+                     password_ciphertext=None, updated_at=now())).rowcount
+            if changed != 1:
+                skipped += 1
+                continue
+            queued += 1
+            audit(session, actor, manager_id, 'archive.extraction_requeued', job.id,
+                  {'revision': revision + 1, 'via': 'batch_retry', 'scope': data.scope,
+                   'day': str(data.day) if data.day else None})
+        return {'queued': queued, 'skipped': skipped}
+
     @app.get('/api/archive-extractions/{job_id}')
     def detail(job_id: str, actor=Depends(user), session=Depends(db, scope='function')):
         job = session.get(ArchiveExtractionJob, job_id)

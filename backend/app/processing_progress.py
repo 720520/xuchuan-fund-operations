@@ -234,4 +234,8 @@ def register_processing_routes(app, db, user, settings, issue_row):
             items.append({**row, "filename": document.filename, "reason": reason,
                 "issues": [issue_row(session, issue) for issue in issues],
                 "handled": bool(issues) and all(issue.status == "resolved" for issue in issues)})
-        return {"items": items, "total": total, "limit": limit, "offset": offset, "date": str(day)}
+        from .archive_extraction import batch_retry_query, BATCH_RETRY_LIMIT
+        retry_count = session.scalar(select(func.count()).select_from(
+            batch_retry_query(manager_id, day).subquery())) if stage in ("all", "extraction") else 0
+        return {"items": items, "total": total, "limit": limit, "offset": offset, "date": str(day),
+                "extraction_retry_count": retry_count, "extraction_retry_limit": BATCH_RETRY_LIMIT}

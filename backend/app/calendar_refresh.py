@@ -34,7 +34,8 @@ class _VisibleText(HTMLParser):
 
 
 def _cache_path(settings):
-    return settings.storage.parent / "calendar-source-check.json"
+    # Only ARCHIVE_DIR is writable/shared in the production containers.
+    return settings.storage / ".calendar-source-check.json"
 
 
 def read_status(settings):

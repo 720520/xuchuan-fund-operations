@@ -185,10 +185,14 @@ def import_position_rows(db, settings, document, mail_item, rows, previous_rows=
         )
         raise ValueError("manager_has_no_member")
 
-    products = list(
-        db.scalars(select(Product).where(Product.manager_id == document.manager_id))
-    )
+    from .models import ProductCodeAlias
+    products = list(db.scalars(select(Product).where(Product.manager_id == document.manager_id,
+        Product.lifecycle_status != 'archived')))
     products_by_code = {product.code: product for product in products}
+    aliases = {a.code:a for a in db.scalars(select(ProductCodeAlias).where(
+        ProductCodeAlias.manager_id == document.manager_id))}
+    for code, alias in aliases.items():
+        products_by_code[code] = db.get(Product, alias.product_id)
     products_by_name = {}
     for product in products:
         products_by_name.setdefault(_base_product_name(product.name), []).append(product)
@@ -238,11 +242,23 @@ def import_position_rows(db, settings, document, mail_item, rows, previous_rows=
             outcome.update(error_code="invalid_row", message="投资者名称、份额日期或份额数值无效，请核对原件")
             continue
         product = products_by_code.get(record["product_code"])
+        if record['product_code'] in aliases:
+            alias = aliases[record['product_code']]
+            share = db.get(ShareClass, alias.share_id)
+            if (_base_product_name(record['product_name']) != _base_product_name(product.name)
+                    or _share_name(record['product_name']) != share.name):
+                outcome.update(error_code='product_identity_mismatch', message='托管份额代码与已确认产品名称或类别不一致，请核对原件')
+                issues += 1
+                continue
         if not product:
             possible = products_by_name.get(_base_product_name(record["product_name"]), [])
             product = possible[0] if len(possible) == 1 else None
         if not product:
-            outcome.update(error_code="product_not_found", message="产品尚未建档，建档后可重试")
+            outcome.update(error_code="product_not_found", message="产品尚未建档，确认建档后自动接续",
+                candidate={"product_code": record["product_code"],
+                           "product_name": _base_product_name(record["product_name"]),
+                           "share_class": _share_name(record["product_name"]),
+                           "source_basis": "投资者份额表"})
             issues += 1
             task(
                 db,

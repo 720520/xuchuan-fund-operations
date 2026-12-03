@@ -31,6 +31,7 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       MAIL_ENCRYPTION_KEY: ${MAIL_ENCRYPTION_KEY:?Set a Fernet key for mailbox credentials}
       MAX_UPLOAD_MIB: ${MAX_UPLOAD_MIB:-25}
+      VALUATION_NAV_AUTO_FROM_DATE: ${VALUATION_NAV_AUTO_FROM_DATE:-2026-11-12}
     depends_on:
       db: {condition: service_healthy}
     volumes: [archive_data:/data/archive]
@@ -39,13 +40,21 @@ services:
     build: .
     command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000", --no-proxy-headers]
     restart: unless-stopped
-    environment: *app_env
+    environment:
+      <<: *app_env
+      SYSTEM_UPDATE_SOCKET: ${SYSTEM_UPDATE_SOCKET:-}
+      SYSTEM_UPDATE_ADMINS: ${SYSTEM_UPDATE_ADMINS:-}
     depends_on:
       migrate: {condition: service_completed_successfully}
     init: true
     read_only: true
     tmpfs: [/tmp]
-    volumes: [archive_data:/data/archive]
+    volumes:
+      - archive_data:/data/archive
+      - type: bind
+        source: ./runtime/update-socket
+        target: /run/xuchuan-update
+        read_only: true
     healthcheck:
       test:
         [
@@ -70,6 +79,12 @@ services:
     read_only: true
     tmpfs: [/tmp]
     volumes: [archive_data:/data/archive]
+    healthcheck:
+      test: [CMD, python, -m, app.worker_health]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
     logging: *default_logging
   web:
     image: nginx:stable-alpine

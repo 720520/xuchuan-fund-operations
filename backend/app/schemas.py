@@ -34,6 +34,15 @@ class ProductCreate(Strict):
 
 
 class ProductCandidateCreate(ProductCreate):
+    @model_validator(mode='before')
+    @classmethod
+    def normalize_suggested_shares(cls, data):
+        from .candidate_shares import candidate_share_names
+        if isinstance(data, dict) and isinstance(data.get('name'), str) and isinstance(data.get('shares'), list) and all(
+                isinstance(name, str) for name in data['shares']):
+            return {**data, 'shares': candidate_share_names(data['shares'], data.get('name'))}
+        return data
+
     expected: bool = True
     frequency: Literal['daily', 'weekly', 'off'] = 'daily'
     weekday: int = Field(default=4, ge=0, le=6)

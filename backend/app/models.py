@@ -128,6 +128,21 @@ class ShareClass(Base):
     )
 
 
+class ProductCodeAlias(Base):
+    """Verified custodian class code; never a second fund registration."""
+    __tablename__ = "product_code_aliases"
+    manager_id = Column(ForeignKey("managers.id"), primary_key=True)
+    code = Column(String(80), primary_key=True)
+    product_id = Column(String(36), nullable=False)
+    share_id = Column(String(36), nullable=False)
+    source_product_id = Column(ForeignKey("products.id"), nullable=True)
+    reason = Column(Text, nullable=False)
+    created_at = Column(String(40), default=now, nullable=False)
+    __table_args__ = (ForeignKeyConstraint(
+        ["share_id", "manager_id", "product_id"],
+        ["share_classes.id", "share_classes.manager_id", "share_classes.product_id"]),)
+
+
 class ProductGrant(Base):
     __tablename__ = "product_grants"
     id = Column(String(36), primary_key=True, default=uid)

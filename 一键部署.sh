@@ -336,6 +336,11 @@ fi
 "${COMPOSE[@]}" exec -T api python -c \
   "import json,urllib.request; data=json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)); assert data['status'] == 'ok'"
 
+if command -v git >/dev/null 2>&1 && git rev-parse --verify HEAD >/dev/null 2>&1; then
+  mkdir -p runtime/deployment
+  git rev-parse HEAD > runtime/deployment/commit
+fi
+
 ACCESS_URL="${ALLOWED_ORIGINS%%,*}"
 cat <<EOF
 

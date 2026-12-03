@@ -6,6 +6,7 @@ from decimal import Decimal
 from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy.orm import aliased
 
 from .db import now
 from .exceptions import find_issue, open_issue, resolve_issue
@@ -32,17 +33,21 @@ def candidates():
 
 def eligible():
     """Automatic discovery must respect an operator's explicit stop decision."""
-    stopped_mail=select(MailItem.document_id).where(MailItem.classification_source.like('manual%'),
-        or_(MailItem.handling_mode=='archive',MailItem.category.notin_(['nav_valuation', 'virtual_nav'])))
-    stopped_material=select(DocumentMaterial.document_id).where(
-        DocumentMaterial.organization_source=='manual',DocumentMaterial.category!='nav_valuation')
-    stopped_parse=select(ParseJob.document_id).where(ParseJob.status=='skipped',
-        ParseJob.result['mail_disposition'].as_string().in_(['void','duplicate','notification']))
-    return (or_(Document.parent_id.is_(None),~Document.parent_id.in_(stopped_mail)) &
-            ~Document.id.in_(stopped_material) & ~Document.id.in_(stopped_parse))
+    # Correlate by indexed document keys rather than rebuilding three global
+    # exclusion lists for every original/ancestor. Aliases keep outer job joins
+    # from accidentally correlating away the inner table.
+    mail, material, job = aliased(MailItem), aliased(DocumentMaterial), aliased(ParseJob)
+    stopped_mail = select(mail.document_id).where(mail.document_id == Document.parent_id,
+        mail.classification_source.like('manual%'),
+        or_(mail.handling_mode == 'archive', mail.category.notin_(['nav_valuation', 'virtual_nav']))).correlate(Document)
+    stopped_material = select(material.document_id).where(material.document_id == Document.id,
+        material.organization_source == 'manual', material.category != 'nav_valuation').correlate(Document)
+    stopped_parse = select(job.document_id).where(job.document_id == Document.id, job.status == 'skipped',
+        job.result['mail_disposition'].as_string().in_(['void', 'duplicate', 'notification'])).correlate(Document)
+    return ~stopped_mail.exists() & ~stopped_material.exists() & ~stopped_parse.exists()
 
 
-def processing_allowed(db, document, *, check_resume=True):
+def processing_allowed(db, document, *, check_resume=True, sources=None):
     """Recheck source and ancestor stops at execution time, including archives."""
     pending, seen = [document], set()
     while pending:
@@ -50,15 +55,18 @@ def processing_allowed(db, document, *, check_resume=True):
         if doc is None or doc.id in seen:
             continue
         seen.add(doc.id)
-        if not db.scalar(select(Document.id).where(Document.id == doc.id, eligible())):
+        allowed = (doc.id in sources.eligible_documents if sources is not None else
+                   db.scalar(select(Document.id).where(Document.id == doc.id, eligible())))
+        if not allowed:
             return False
-        mail = db.scalar(select(MailItem).where(MailItem.document_id == doc.id))
+        mail = (sources.mail_for_document(doc.id) if sources is not None else
+                db.scalar(select(MailItem).where(MailItem.document_id == doc.id)))
         if mail and (mail.classification_source or '').startswith('manual') and (
                 mail.handling_mode == 'archive' or mail.category not in {'nav_valuation', 'virtual_nav'}):
             return False
-        job = db.scalar(select(ParseJob).where(ParseJob.document_id == doc.id))
+        job = db.scalar(select(ParseJob).where(ParseJob.document_id == doc.id)) if check_resume else None
         actor_id = (job.result or {}).get('resume_actor_id') if job else None
-        if actor_id and check_resume:
+        if actor_id:
             from .models import User
             actor = db.get(User, actor_id)
             if not actor or not actor.active:
@@ -69,7 +77,7 @@ def processing_allowed(db, document, *, check_resume=True):
                     material and material.sensitivity == 'investor_sensitive' and not permissions['investor_read']):
                 return False
         for parent_id in {doc.parent_id, (doc.metadata_json or {}).get('archive_document_id')} - {None}:
-            pending.append(db.get(Document, parent_id))
+            pending.append((sources.get if sources is not None else db.get)(Document, parent_id))
     return True
 
 
@@ -98,12 +106,26 @@ def sync_parse_job(db, document, snapshot, error, actor=None, candidate=None, na
                 'errors':errors}
     key=f'parse:{document.id}'
     if error:
-        open_issue(db,document.manager_id,'parse',key,{'document_id':document.id,'errors':errors,
+        open_issue(db,document.manager_id,'parse',key,{'document_id':document.id,'errors':errors,'material_kind':'valuation',
             'next_action':'register_product' if candidate and error=='产品尚未建档，请核对并建立产品' else None})
     else:
         issue=find_issue(db,document.manager_id,key)
         if issue and issue.status!='resolved':
             resolve_issue(db,issue,{'via':'valuation_import','snapshot_id':snapshot.id},actor=actor)
+
+
+def resolve_valuation_product(db, document, parsed):
+    if parsed['parser_version'] == 'swhy-ledger:1' and parsed['product_code'] is None:
+        matches = list(db.scalars(select(Product).where(Product.manager_id == document.manager_id,
+            Product.name == parsed['product_name'], Product.lifecycle_status != 'archived')))
+        if len(matches) != 1:
+            raise ValueError('申万表内未提供产品代码，须在本牌照唯一匹配完整产品名称，请先核对产品档案')
+        product = matches[0]
+        parsed['product_code'] = product.code
+        parsed['identity_basis'] = '表内名称、附件名称一致，并唯一匹配本牌照产品全称'
+    else:
+        product=db.scalar(select(Product).where(Product.manager_id==document.manager_id,Product.code==parsed['product_code']))
+    return product
 
 
 def process_valuation_document(db, settings, document, actor=None, retry=False):
@@ -127,11 +149,13 @@ def process_valuation_document(db, settings, document, actor=None, retry=False):
     parsed = None
     try:
         parsed=parse_valuation(document.filename,read_verified(settings,document,action='估值明细解析'),settings.max_rows)
-        product=db.scalar(select(Product).where(Product.manager_id==document.manager_id,Product.code==parsed['product_code']))
+        product = resolve_valuation_product(db, document, parsed)
         if not product or product.name!=parsed['product_name']:
             candidate = {'product_code': parsed['product_code'], 'product_name': parsed['product_name'],
                          'share_class': ','.join(dict.fromkeys(['总'] + [c['name'] for c in parsed['classes']])),
                          'valuation_date': parsed['valuation_date'], 'source_basis': '附件表内产品信息'}
+            from .candidate_shares import normalize_candidate
+            candidate = normalize_candidate(candidate)
             raise ValueError('产品尚未建档，请核对并建立产品' if not product else '产品代码已存在，但表内名称与台账不一致，请核对')
         if document.product_id and document.product_id!=product.id:
             raise ValueError('指定产品与表内产品不一致，未写入估值明细')

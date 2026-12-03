@@ -130,6 +130,11 @@ export type TotalSharesBasis = {
   filename: string | null;
   location: string;
 };
+export type NavEvidence = {
+  document_id: string; filename: string; row_key: string | null; received_at: string;
+  mail_item_id: string | null; mail_title: string | null; mail_category: string | null;
+  sender: string | null;
+};
 export type Nav = {
   id: string;
   product_id: string;
@@ -149,6 +154,8 @@ export type Nav = {
   reported_metrics: Record<string, string>;
   reversal?: boolean;
   effective?: boolean;
+  share_name?: string | null;
+  evidence?: NavEvidence[];
 };
 export type Share = { id: string; name: string; latest: Nav | null };
 export type Product = {
@@ -334,6 +341,8 @@ export type ProductCandidateGroup = {
   candidate: Candidate;
   source_count: number;
   name_variants: string[];
+  code_variants?: { code: string; shares: string[] }[];
+  share_code_product_id?: string | null;
   matching_products: { id: string; code: string; name: string }[];
 };
 export type ProductCandidateResult = { id: string; parse_status: string; requeued_documents: number };
@@ -736,6 +745,8 @@ export type ProductInvestorShareLedger = {
 };
 export type Task = {
   id: string;
+  material_kind?: "valuation" | "nav" | null;
+  source_document?: { id: string; filename: string } | null;
   mail_item_id: string | null;
   mail_item_category: string | null;
   kind: string;

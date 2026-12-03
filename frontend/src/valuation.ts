@@ -14,6 +14,7 @@ export type ValuationDetail = {
   payload: {
     product_name: string; product_code: string; valuation_date: string; sheet: string;
     summary: ValuationSummary; summary_rows: Record<string, number>;
+    summary_derivations?: { liabilities?: { value: string; reason: string } };
     accounts: ValuationAccount[]; holdings: ValuationHolding[];
     classes: { code: string; name: string; net_assets: string; total_shares: string; unit_nav?: string; rows: Record<string, number> }[];
     checks: { key: string; label: string; status: string; difference?: string | null; count?: number; errors?: { code: string; row: number; reason?: string; difference?: string }[]; derived_zero_rows?: number[] }[];

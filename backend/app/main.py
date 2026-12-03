@@ -283,17 +283,20 @@ def create_app(settings=None):
                 {"scope": "product_details", "coalesced_window_minutes": 30},
             )
 
-    def get_document(session, actor, document_id):
-        doc = session.get(Document, document_id)
+    def get_document(session, actor, document_id, *, sources=None):
+        get = sources.get if sources is not None else session.get
+        doc = get(Document, document_id)
         if not doc:
             raise HTTPException(404, "原件不存在")
         permissions = rights(session, actor, doc.manager_id)
         # Mixed-product attachments must not be leaked through a single product grant.
         if not permissions["archive"]:
             raise HTTPException(403, "原始附件可能含其他产品，须具有牌照全产品查看权限")
-        if not permissions["investor_read"] and (is_package(doc.filename) or session.scalar(select(ArchiveExtractionJob.id).join(Document, Document.id == ArchiveExtractionJob.document_id).where(Document.parent_id == doc.id).limit(1))):
+        if not permissions["investor_read"] and (is_package(doc.filename) or (
+                sources.has_extraction(doc.id) if sources is not None else
+                session.scalar(select(ArchiveExtractionJob.id).join(Document, Document.id == ArchiveExtractionJob.document_id).where(Document.parent_id == doc.id).limit(1)))):
             raise HTTPException(403, "压缩包及其来源邮件可能包含多位投资者资料，需要投资者查看权限")
-        material = session.get(DocumentMaterial, doc.id)
+        material = get(DocumentMaterial, doc.id)
         if (
             material
             and material.sensitivity == "investor_sensitive"
@@ -301,16 +304,16 @@ def create_app(settings=None):
         ):
             raise HTTPException(403, "投资者敏感资料需要单独权限")
         mail_root_id = doc.parent_id or doc.id
-        if (
-            not permissions["investor_read"]
-            and session.scalar(
-                select(MailItem.id).where(
+        if not permissions["investor_read"]:
+            if sources is not None:
+                mail = sources.mail_for_document(mail_root_id)
+                sensitive_mail = mail and mail.category in {"investor_redemption", "virtual_nav"}
+            else:
+                sensitive_mail = session.scalar(select(MailItem.id).where(
                     MailItem.document_id == mail_root_id,
-                    MailItem.category.in_(["investor_redemption", "virtual_nav"]),
-                )
-            )
-        ):
-            raise HTTPException(403, "投资者业务邮件及附件需要单独权限")
+                    MailItem.category.in_(["investor_redemption", "virtual_nav"])))
+            if sensitive_mail:
+                raise HTTPException(403, "投资者业务邮件及附件需要单独权限")
         require(session, actor, doc.manager_id)
         return doc
 
@@ -362,6 +365,8 @@ def create_app(settings=None):
 
     from .product_candidates import register_product_candidate_routes
     register_product_candidate_routes(app, db, user, get_document)
+    from .mail_intake import register_mail_intake_routes
+    register_mail_intake_routes(app, db, user, get_document)
     register_extraction_routes(app, db, user, settings, get_document)
     register_valuation_routes(app, db, user, settings, get_document)
     register_holdings_overview_routes(app, db, user)
@@ -791,52 +796,58 @@ def create_app(settings=None):
                 resolved += 1
         return resolved
 
-    def issue_row(session, issue):
+    def issue_row(session, issue, batch=None):
+        get = batch.get if batch is not None else session.get
         item = row(issue)
+        from .task_material import task_material_kind
+        item['material_kind'] = task_material_kind(session, issue, batch)
+        source = get(Document, issue.payload.get('document_id')) if issue.payload.get('document_id') else None
+        item['source_document'] = {'id': source.id, 'filename': source.filename} if source and source.manager_id == issue.manager_id else None
         product_candidate = next((e['candidate'] for e in issue.payload.get('errors', [])
             if isinstance(e.get('candidate'), dict)), {})
         item["product_name"] = (
-            session.get(Product, issue.product_id).name
+            get(Product, issue.product_id).name
             if issue.product_id
             else product_candidate.get('product_name') or "待识别产品"
         )
         if not item.get('valuation_date') and product_candidate.get('valuation_date'):
             item['valuation_date'] = product_candidate['valuation_date']
         item["assignee_name"] = (
-            session.get(User, issue.assignee_id).name if issue.assignee_id else None
+            get(User, issue.assignee_id).name if issue.assignee_id else None
         )
-        candidates = list(
-            session.scalars(
-                select(NavRecord)
-                .where(
-                    NavRecord.manager_id == issue.manager_id,
-                    NavRecord.id.in_(issue.payload.get("record_ids", [])),
-                )
-                .order_by(NavRecord.received_at)
-            )
-        )
-        item["candidates"] = [row(candidate) for candidate in candidates]
+        candidates = []
+        if batch is not None:
+            candidates = batch.nav_candidates(issue)
+        elif issue.payload.get("record_ids"):
+            candidates = list(session.scalars(
+                select(NavRecord).where(NavRecord.manager_id == issue.manager_id,
+                    NavRecord.id.in_(issue.payload["record_ids"]))
+                .order_by(NavRecord.received_at, NavRecord.id)
+            ))
+        from .nav_evidence import candidate_evidence
+        item["candidates"] = [{**row(candidate), **candidate_evidence(session, candidate, batch)}
+                              for candidate in candidates]
 
         if issue.kind == "investor_share":
             investor_id = issue.payload.get("investor_id")
-            investor = session.get(Investor, investor_id) if investor_id else None
+            investor = get(Investor, investor_id) if investor_id else None
             event_id = issue.payload.get("share_event_id")
             snapshot_id = issue.payload.get("snapshot_id")
-            event = session.get(InvestorShareEvent, event_id) if event_id else None
+            event = get(InvestorShareEvent, event_id) if event_id else None
             snapshot = (
-                session.get(InvestorPositionSnapshot, snapshot_id)
+                get(InvestorPositionSnapshot, snapshot_id)
                 if snapshot_id else None
             )
             item["investor_name"] = investor.display_name if investor else None
             item["investor_share_event"] = (
-                share_event_result(session, event) if event else None
+                share_event_result(batch if batch is not None else session, event) if event else None
             )
             item["investor_position_snapshot"] = (
                 {
                     **row(snapshot),
                     "units": str(snapshot.units),
-                    "product_name": session.get(Product, snapshot.product_id).name,
-                    "share_name": session.get(ShareClass, snapshot.share_id).name
+                    "product_name": get(Product, snapshot.product_id).name,
+                    "share_name": get(ShareClass, snapshot.share_id).name
                     if snapshot.share_id else None,
                 }
                 if snapshot else None
@@ -847,7 +858,7 @@ def create_app(settings=None):
         # to that mail before older candidate sources.
         document_ids.extend(candidate.document_id for candidate in reversed(candidates))
         if issue.payload.get("expectation_id"):
-            expectation = session.get(
+            expectation = get(
                 ReceiptExpectation, issue.payload["expectation_id"]
             )
             if expectation and expectation.manager_id == issue.manager_id:
@@ -856,23 +867,25 @@ def create_app(settings=None):
         mail_item = None
         direct_mail_item_id = issue.payload.get("source_mail_item_id")
         if direct_mail_item_id:
-            direct_mail_item = session.get(MailItem, direct_mail_item_id)
+            direct_mail_item = get(MailItem, direct_mail_item_id)
             if direct_mail_item and direct_mail_item.manager_id == issue.manager_id:
                 mail_item = direct_mail_item
         visited = set()
         for document_id in (filter(None, document_ids) if not mail_item else ()):
-            document = session.get(Document, document_id)
+            document = get(Document, document_id)
             while document and document.id not in visited:
                 visited.add(document.id)
-                mail_item = session.scalar(
+                mail_item = batch.mail_for_document(document.id) if batch is not None else session.scalar(
                     select(MailItem).where(
                         MailItem.manager_id == issue.manager_id,
                         MailItem.document_id == document.id,
                     )
                 )
+                if mail_item and mail_item.manager_id != issue.manager_id:
+                    mail_item = None
                 if mail_item or not document.parent_id:
                     break
-                document = session.get(Document, document.parent_id)
+                document = get(Document, document.parent_id)
             if mail_item:
                 break
         item["mail_item_id"] = mail_item.id if mail_item else None
@@ -909,6 +922,8 @@ def create_app(settings=None):
             raise HTTPException(422, str(exc)) from exc
 
     register_auth_routes(app, db, user, settings, row)
+    from .system_updates import register_system_update_routes
+    register_system_update_routes(app, db, user, settings)
 
     register_product_routes(
         app,
@@ -2939,7 +2954,10 @@ def create_app(settings=None):
             session.scalars(query.where(ExceptionTask.status == "resolved").limit(100))
         )
         # Never hide an old unresolved task merely because newer resolved tasks exist.
-        return [issue_row(session, issue) for issue in active + recent]
+        from .read_batch import TaskReadBatch
+        issues = active + recent
+        batch = TaskReadBatch(session, issues)
+        return [issue_row(session, issue, batch) for issue in issues]
 
     @app.post("/api/tasks/{issue_id}/custodian-resend")
     def custodian_resend(issue_id: str, data: S.ReceiptFollowup,
@@ -3117,6 +3135,9 @@ def create_app(settings=None):
         issue = get_issue(session, actor, issue_id)
         if issue.kind not in {"parse", "validation"} or issue.status == "resolved":
             raise HTTPException(409, "该待办已解决或不支持人工补齐")
+        from .task_material import task_material_kind
+        if task_material_kind(session, issue) == 'valuation':
+            raise HTTPException(422, "这是估值表核对事项，补录净值不能补齐汇总项或持仓明细；请取得完整估值表并上传，或核对原件后重新解析")
         issue = lock_exception(session, issue.id, data.revision)
         doc = (
             session.get(Document, issue.payload.get("document_id"))
