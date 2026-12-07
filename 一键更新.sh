@@ -56,7 +56,6 @@ git merge-base --is-ancestor "$PREVIOUS_COMMIT" "$TARGET_COMMIT" \
   || fail '本地分支与远程分叉；请人工处理，不会强制重置'
 API_CONTAINER="$("${COMPOSE[@]}" ps -q api)"
 [[ -n "$API_CONTAINER" ]] || fail 'API 未运行；请检查当前部署后再更新'
-API_IMAGE="$(docker inspect --format '{{.Image}}' "$API_CONTAINER")"
 BACKUP_ROOT="${BACKUP_ROOT:-$PROJECT_DIR/runtime/backups}"
 mkdir -p -- "$BACKUP_ROOT"
 BACKUP_ROOT="$(cd -- "$BACKUP_ROOT" && pwd)"
@@ -98,15 +97,26 @@ printf 'XUCHUAN_UPDATE_PHASE=backup\n'
 printf '进入维护窗口，停止写入并备份数据库、原件及配置……\n'
 "${COMPOSE[@]}" stop web api worker
 "${COMPOSE[@]}" exec -T db pg_dump -U xuchuan -d xuchuan -Fc > "$BACKUP_DIR/database.dump"
-# 使用原 API 镜像及原容器挂载，不依赖额外下载备份工具镜像。
-docker run --rm --network none --read-only --volumes-from "$API_CONTAINER:ro" \
-  --entrypoint tar "$API_IMAGE" -czf - -C /data/archive . > "$BACKUP_DIR/archive.tar.gz"
 "${COMPOSE[@]}" exec -T db pg_restore --list < "$BACKUP_DIR/database.dump" > /dev/null
-tar -tzf "$BACKUP_DIR/archive.tar.gz" > /dev/null
+# Docker can export the stopped container's actual mounted archive without
+# creating another container from its old image (which may no longer exist).
+# The trailing /. preserves the archive-root layout expected by restoration.
+# pipefail is essential: gzip can succeed even when docker cp fails upstream.
+docker cp "$API_CONTAINER:/data/archive/." - | gzip > "$BACKUP_DIR/archive.tar.gz.partial"
+gzip -t "$BACKUP_DIR/archive.tar.gz.partial"
+# docker cp emits the root directory entry even for an empty archive volume.
+# Some tar versions accept a very short garbage stream as an empty archive;
+# require an entry as well as a successful full read, without storing filenames.
+tar -tzf "$BACKUP_DIR/archive.tar.gz.partial" | { IFS= read -r first_entry && [[ -n "$first_entry" ]] && cat > /dev/null; }
+mv -- "$BACKUP_DIR/archive.tar.gz.partial" "$BACKUP_DIR/archive.tar.gz"
 (
   cd -- "$BACKUP_DIR"
-  sha256sum database.dump archive.tar.gz environment.env source.tar.gz \
-    source-commit.txt images.json alembic-current.txt > SHA256SUMS
+  CHECKSUM_FILES=(database.dump archive.tar.gz environment.env source.tar.gz
+    source-commit.txt images.json alembic-current.txt)
+  if [[ -f deployed-commit.txt ]]; then
+    CHECKSUM_FILES+=(deployed-commit.txt)
+  fi
+  sha256sum "${CHECKSUM_FILES[@]}" > SHA256SUMS
   sha256sum --check --quiet SHA256SUMS
 )
 touch "$BACKUP_DIR/COMPLETE"
