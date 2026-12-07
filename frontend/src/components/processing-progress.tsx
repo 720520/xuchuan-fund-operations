@@ -10,6 +10,10 @@ type Progress = {
   date: string;
   updated_at: string;
   stages: Stage[];
+  mail_overall: {
+    total: number | null; known_total: number; parsed: number;
+    scanned_mailboxes: number; pending_mailboxes: number; updated_at: string | null;
+  };
   worker: {
     state: "running" | "idle" | "error" | "unavailable";
     phase: string | null;
@@ -25,10 +29,10 @@ const phases: Record<string, string> = {
   parse: "正在解析净值", checks: "正在核对数据与提醒", idle: "等待下一轮检查",
 };
 
-function Meter({ value, label }: { value: number | null; label: string }) {
+function Meter({ value, label, text }: { value: number | null; label: string; text?: string }) {
   return <div className={`processing-meter${value === null ? " indeterminate" : ""}`}
     role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100}
-    aria-valuenow={value ?? undefined} aria-valuetext={value === null ? "总量尚未确定" : `${value}%`}>
+    aria-valuenow={value ?? undefined} aria-valuetext={text ?? (value === null ? "总量尚未确定" : `${value}%`)}>
     <span style={value === null ? undefined : { width: `${value}%` }} />
   </div>;
 }
@@ -50,9 +54,14 @@ export function ProcessingProgress({ managerId, onOpenReviews }: { managerId: st
   const failed = data?.worker.state === "error";
   const running = data?.worker.state === "running";
   const mail = data?.worker.mail;
+  const overall = data?.mail_overall;
+  const mailPercent = overall?.total == null ? null : overall.total === 0 ? 100 : Math.floor(overall.parsed / overall.total * 100);
+  const mailText = !overall || overall.total === null
+    ? `总量统计中 · 已发现 ${overall?.known_total ?? 0} 封 · 已解析归档 ${overall?.parsed ?? 0} 封`
+    : `共 ${overall.total} 封 · 已解析归档 ${overall.parsed} 封 · 待解析 ${overall.total - overall.parsed} 封`;
   const mailErrors = (data?.mailboxes.errors || 0) + (data?.mailboxes.message_errors || 0);
   const scanning = running && ["starting", "mail", "classification", "checks"].includes(data?.worker.phase || "");
-  const activePercent = mail?.total ? Math.floor(mail.processed / mail.total * 100) : scanning ? null : percent;
+  const activePercent = scanning ? null : percent;
   const headline = loading ? (data ? "正在刷新进度" : "正在读取进度") : error ? "进度刷新失败" : !data ? "尚未读取进度" : unavailable ? "后台状态未更新"
     : failed ? "后台本轮处理异常" : running ? phases[data.worker.phase || ""] || "后台处理中"
     : totals.pending ? "等待后台继续处理" : totals.review || mailErrors ? "本轮已结束，部分待核对" : total ? "当前队列已处理完毕" : "暂无待处理任务";
@@ -64,8 +73,13 @@ export function ProcessingProgress({ managerId, onOpenReviews }: { managerId: st
       <strong>后台处理</strong>
       <span className="processing-headline" role="status">{headline}</span>
       {data && !error && <>
-        {(total > 0 || running) && <Meter value={activePercent} label={scanning ? "当前后台阶段进度" : "今日已结束处理占已知任务的比例"} />}
-        {activePercent !== null && <span>{mail ? "本批 " : ""}{activePercent}%</span>}
+        {data.mailboxes.enabled > 0 ? <div className="processing-mail-overall">
+          <div className="processing-mail-caption"><strong>邮件总进度</strong><span>{mailText}</span>{mailPercent !== null && <b>{mailPercent}%</b>}</div>
+          <Meter value={mailPercent} label="邮件总进度" text={mailText} />
+        </div> : <>
+          {(total > 0 || running) && <Meter value={activePercent} label={scanning ? "当前后台阶段进度" : "今日已结束处理占已知任务的比例"} />}
+          {activePercent !== null && <span>{activePercent}%</span>}
+        </>}
         <span className="processing-count">今日已结束 {ended} 项 · 待处理 {totals.pending} 项</span>
         {totals.review > 0 && <button type="button" className="processing-review-link" aria-label={`查看全部 ${totals.review} 份需核对处理结果`}
           onKeyDown={event => event.stopPropagation()}
@@ -83,14 +97,15 @@ export function ProcessingProgress({ managerId, onOpenReviews }: { managerId: st
       {error && <p role="alert" className="processing-warning"><CircleAlert size={14} />{error}。请点击“刷新进度”重试。{data && "以下为上次读取的记录。"}</p>}
       {(unavailable || failed) && <p className="processing-warning">{unavailable ? "暂未收到后台心跳，请检查后台处理服务是否已启动。" : "本轮后台处理发生异常，请检查后台服务；已保存的处理结果仍保留。"}</p>}
       {data && <>
-        <p className="processing-scope">当前牌照 · {data.date}（北京时间）。进度按任务数统计：今日已结束（成功或待核对）÷（今日已结束 + 当前待处理）。新发现的任务会增加总量；单个文件内部不估算百分比。</p>
+        <p className="processing-scope">当前牌照 · {data.date}（北京时间）。邮件总进度覆盖所有启用邮箱配置的起始日期和文件夹范围，按邮箱、文件夹中的邮件分别计数；已解析归档表示邮件正文和附件已读取归档，附件业务解析进度见下方各任务。总量随新邮件和同步范围变化。</p>
+        {overall && data.mailboxes.enabled > 0 && <p className="processing-scope">已统计 {overall.scanned_mailboxes} / {data.mailboxes.enabled} 个邮箱{overall.pending_mailboxes > 0 ? `，还有 ${overall.pending_mailboxes} 个邮箱等待扫描；连接异常的邮箱恢复后会补齐总量。` : "。"}{overall.updated_at && ` 邮件清单最早更新 ${timestamp(overall.updated_at)}。`}</p>}
         <div className="processing-stages">
           <section className="processing-stage">
             <strong>邮件收取</strong>
             <span>{mail ? mail.total === null ? "正在连接并扫描邮件…" : mail.total === 0 ? "当前文件夹没有新邮件" : `当前文件夹批次已处理 ${mail.processed} / ${mail.total} 封`
               : data.mailboxes.enabled ? `${data.mailboxes.enabled} 个邮箱已启用` : "未启用邮箱同步"}</span>
             {mail && mail.total !== 0 && <Meter value={mail.total ? Math.floor(mail.processed / mail.total * 100) : null} label="当前邮件收取批次" />}
-            {mail && <small>读取后继续归档；各文件夹分批收取，不代表全部历史邮件已同步。{mail.failed > 0 ? ` 本批 ${mail.failed} 封失败，稍后重试。` : ""}</small>}
+            {mail && <small>各文件夹分批收取，总体完成情况见上方邮件总进度。{mail.failed > 0 ? ` 本批 ${mail.failed} 封失败，稍后重试。` : ""}</small>}
             {!mail && <small>{data.mailboxes.last_sync ? `最近同步 ${timestamp(data.mailboxes.last_sync)}` : "尚无同步完成记录"}</small>}
             {data.mailboxes.errors > 0 && <small className="processing-warning">{data.mailboxes.errors} 个邮箱同步异常，请在设置中检查</small>}
             {data.mailboxes.message_errors > 0 && <small className="processing-warning">{data.mailboxes.message_errors} 封邮件归档失败，等待重试或核对</small>}
@@ -108,7 +123,7 @@ export function ProcessingProgress({ managerId, onOpenReviews }: { managerId: st
             </section>;
           })}
         </div>
-        <p className="processing-scope">邮件扫描不计入上方任务百分比；解压、估值、持仓、净值按已入队任务统计。后台阶段为上次读取时的系统活动，数量仅属于当前牌照。最后读取 {timestamp(data.updated_at)} · 手动刷新。</p>
+        <p className="processing-scope">解压、估值、持仓、净值按已入队任务统计，任务进度为今日已结束（成功或待核对）÷（今日已结束 + 当前待处理）。后台阶段为上次读取时的系统活动。最后读取 {timestamp(data.updated_at)} · 手动刷新。</p>
       </>}
     </div>
   </details>;

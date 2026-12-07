@@ -111,6 +111,7 @@ def run_once(factory, settings, mail=False):
             try:
                 sync_mailbox(factory, settings, box_id)
             except Exception as exc:
+                report_phase("mail")
                 if is_sqlite_busy(exc):
                     # Do not try to write an error into the same locked database.
                     raise

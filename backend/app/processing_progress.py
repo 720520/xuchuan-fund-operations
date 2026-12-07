@@ -90,6 +90,66 @@ def report_phase(phase, *, mail=None):
         reporter.publish(phase=phase, mail=mail)
 
 
+def mailbox_scope(box):
+    # A changed account or sync range invalidates its previous inventory. Never
+    # put credentials or account identifiers in the public progress response.
+    configured = bool(box.host and box.username)
+    identity = [box.manager_id, box.since, box.all_folders,
+        box.host if configured else os.getenv(box.env_prefix + "_HOST"),
+        box.username if configured else os.getenv(box.env_prefix + "_USER"),
+        "INBOX" if configured else os.getenv(box.env_prefix + "_FOLDER", "INBOX")]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def save_mail_inventory(settings, mailbox_id, inventory):
+    path = progress_directory(settings) / "mailboxes" / f"{mailbox_id}.json"
+    temporary = path.with_suffix(f".{uuid4().hex}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(json.dumps(inventory), encoding="utf-8")
+        os.replace(temporary, path)
+    except OSError:
+        log.warning("邮件总进度暂时无法写入共享存储")
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def valid_mail_inventory(value):
+    return (isinstance(value, dict)
+        and isinstance(value.get("scope"), str)
+        and isinstance(value.get("updated_at"), str)
+        and all(type(value.get(key)) is int and value[key] >= 0 for key in ("total", "parsed"))
+        and value["parsed"] <= value["total"])
+
+
+def mail_summary(settings, boxes, worker):
+    total = parsed = scanned = 0
+    stamps = []
+    live = (worker.get("mail") or {}).get("overall") if worker["state"] == "running" else None
+    for box in boxes:
+        inventory = None
+        try:
+            inventory = json.loads((progress_directory(settings) / "mailboxes" / f"{box.id}.json").read_text())
+        except (OSError, ValueError):
+            pass
+        if valid_mail_inventory(live) and live.get("mailbox_id") == box.id:
+            inventory = live
+        elif isinstance(inventory, dict) and inventory.get("last_sync") != box.last_sync:
+            inventory = None
+        if not valid_mail_inventory(inventory) or inventory["scope"] != mailbox_scope(box):
+            continue
+        total += inventory["total"]
+        parsed += inventory["parsed"]
+        scanned += 1
+        stamps.append(inventory["updated_at"])
+    return {"total": total if scanned == len(boxes) else None, "known_total": total,
+        "parsed": parsed, "scanned_mailboxes": scanned, "pending_mailboxes": len(boxes) - scanned,
+        "updated_at": min(stamps, default=None)}
+
+
 def worker_snapshot(settings, manager_id, at):
     snapshots = []
     for path in progress_directory(settings).glob("*.json"):
@@ -120,7 +180,8 @@ def worker_snapshot(settings, manager_id, at):
     if mail and mail.get("manager_id") != manager_id:
         mail = None
     return {"state": selected["state"], "phase": selected["phase"], "updated_at": selected["updated_at"],
-        "mail": ({key: mail[key] for key in ("processed", "total", "failed")} if mail else None)}
+        "mail": ({**{key: mail[key] for key in ("processed", "total", "failed")},
+            **({"overall": mail["overall"]} if valid_mail_inventory(mail.get("overall")) else {})} if mail else None)}
 
 
 def stage_definitions():
@@ -177,8 +238,13 @@ def register_processing_routes(app, db, user, settings, issue_row):
         message_errors = session.scalar(select(func.count()).select_from(ExceptionTask).where(
             ExceptionTask.manager_id == manager_id, ExceptionTask.kind == "mailbox",
             ExceptionTask.dedup_key.startswith("mail-message:"), ExceptionTask.status != "resolved"))
+        worker = worker_snapshot(settings, manager_id, at)
+        overall = mail_summary(settings, boxes, worker)
+        # The internal scope and mailbox identity are only used for aggregation.
+        if worker.get("mail"):
+            worker["mail"].pop("overall", None)
         return {"date": day, "updated_at": at.isoformat(), "stages": stages,
-            "worker": worker_snapshot(settings, manager_id, at),
+            "worker": worker, "mail_overall": overall,
             "mailboxes": {"enabled": len(boxes), "errors": sum(bool(box.error) for box in boxes), "message_errors": message_errors,
                 "last_sync": max((box.last_sync for box in boxes if box.last_sync), default=None)}}
 

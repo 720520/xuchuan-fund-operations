@@ -206,7 +206,9 @@ def test_all_folder_sync_is_readonly_and_folder_uid_aware(env, monkeypatch):
         box_id = box.id
     assert sync_mailbox(app.state.factory, app.state.settings, box_id, FakeIMAP) == 2
     assert sync_mailbox(app.state.factory, app.state.settings, box_id, FakeIMAP) == 0
-    assert calls == [("INBOX", "readonly"), ("Archive", "readonly")] * 2
+    # First inventory both folders, then reselect each nonempty import batch.
+    # A fully synced mailbox only needs the inventory pass on its next run.
+    assert calls == [("INBOX", "readonly"), ("Archive", "readonly")] * 3
     with app.state.factory() as db:
         assert len(list(db.scalars(select(MailReceipt)))) == 2
         assert len(list(db.scalars(select(Document)))) == 1
