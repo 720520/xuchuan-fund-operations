@@ -15,7 +15,7 @@ from .material_versions import ensure_foundation
 from .mailbox_security import open_imap, selectable_folders, stored_config
 from .models import Document, ExceptionTask, Mailbox, MailReceipt
 from .services import archive, task
-from .processing_progress import report_phase
+from .processing_progress import mailbox_scope, report_phase, save_mail_inventory
 
 
 def ingest_message(
@@ -124,10 +124,12 @@ def sync_mailbox(factory, settings, mailbox_id, client_type=None):
                 else [config.get("folder") or "INBOX"]
             )
             folders = sorted(folders, key=lambda name: (name.upper() != "INBOX", name))
+            inventory = {"scope": mailbox_scope(box), "mailbox_id": box.id,
+                "total": 0, "parsed": 0, "updated_at": now(), "last_sync": box.last_sync}
+            batches = []
+            # Discover every configured folder before applying the batch limit,
+            # so the overall denominator includes mail beyond this batch of 100.
             for folder in folders:
-                if count >= 100:
-                    break
-                report_phase("mail", mail={"manager_id": box.manager_id, "processed": 0, "total": None, "failed": 0})
                 selected = client.select_folder(folder, readonly=True)
                 validity = str(selected[b"UIDVALIDITY"])
                 found = client.search(["SINCE", date.fromisoformat(box.since)])
@@ -140,9 +142,26 @@ def sync_mailbox(factory, settings, mailbox_id, client_type=None):
                         )
                     )
                 )
-                pending = [uid for uid in found if str(uid) not in done][: 100 - count]
+                pending = [uid for uid in found if str(uid) not in done]
+                inventory["total"] += len(found)
+                inventory["parsed"] += len(found) - len(pending)
+                batches.append((folder, validity, pending))
+            # This baseline only contains already committed receipts, so it is
+            # safe to retain even if importing the new batch later rolls back.
+            save_mail_inventory(settings, box.id, inventory)
+            report_phase("mail", mail={"manager_id": box.manager_id, "processed": 0,
+                "total": None, "failed": 0, "overall": dict(inventory)})
+            for folder, validity, pending in batches:
+                if count >= 100:
+                    break
+                pending = pending[:100 - count]
+                if pending:
+                    selected = client.select_folder(folder, readonly=True)
+                    if str(selected[b"UIDVALIDITY"]) != validity:
+                        raise ValueError("Mailbox UIDVALIDITY changed during inventory")
                 processed, failed = 0, 0
-                report_phase("mail", mail={"manager_id": box.manager_id, "processed": 0, "total": len(pending), "failed": 0})
+                report_phase("mail", mail={"manager_id": box.manager_id, "processed": 0, "total": len(pending), "failed": 0,
+                    "overall": {**inventory, "parsed": inventory["parsed"] + count}})
                 for message_uid in pending:
                     folder_key = hashlib.sha256(folder.encode()).hexdigest()[:12]
                     issue_key = (
@@ -205,6 +224,11 @@ def sync_mailbox(factory, settings, mailbox_id, client_type=None):
                             },
                         )
                     processed += 1
-                    report_phase("mail", mail={"manager_id": box.manager_id, "processed": processed, "total": len(pending), "failed": failed})
+                    report_phase("mail", mail={"manager_id": box.manager_id, "processed": processed, "total": len(pending), "failed": failed,
+                        "overall": {**inventory, "parsed": inventory["parsed"] + count}})
         box.last_sync, box.error = now(), None
-        return count
+        inventory = {**inventory, "parsed": inventory["parsed"] + count, "last_sync": box.last_sync}
+    # Publish durable completion only after the mailbox transaction commits.
+    save_mail_inventory(settings, mailbox_id, inventory)
+    report_phase("mail")
+    return count

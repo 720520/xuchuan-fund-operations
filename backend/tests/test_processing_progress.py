@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-from app.models import ArchiveExtractionJob, Document, ExceptionTask, MailItem, ParseJob, PositionImportJob, ValuationImport, ValuationSnapshot
+from app.models import ArchiveExtractionJob, Document, ExceptionTask, Mailbox, MailItem, ParseJob, PositionImportJob, ValuationImport, ValuationSnapshot
 from app.processing_progress import (
-    WorkerProgress, progress_directory, queue_summary, report_phase, worker_snapshot,
+    WorkerProgress, mail_summary, mailbox_scope, progress_directory, queue_summary, report_phase, save_mail_inventory, worker_snapshot,
 )
 from app.worker import run_once
 from conftest import login, product
@@ -141,6 +141,121 @@ def test_mail_message_failure_stays_visible_after_worker_finishes(env):
     result = client.get(f"/api/managers/{ids['a']}/processing-progress").json()
     assert result["worker"]["state"] == "idle"
     assert result["mailboxes"]["message_errors"] == 1
+
+
+def test_mail_overall_aggregates_enabled_scope_and_handles_missing_inventory(env):
+    app, client, ids = env
+    login(client)
+    settings = app.state.settings
+    with app.state.factory.begin() as db:
+        boxes = []
+        for index, (manager, enabled) in enumerate([("a", True), ("a", True), ("a", False), ("b", True)]):
+            box = Mailbox(manager_id=ids[manager], label="Test", env_prefix=f"TEST_{index}",
+                since="2026-01-01", enabled=enabled)
+            db.add(box)
+            db.flush()
+            boxes.append(box)
+        first, second = boxes[:2]
+        for box in (first, *boxes[2:]):
+            save_mail_inventory(settings, box.id, {"scope": mailbox_scope(box), "total": 150,
+                "parsed": 100, "last_sync": None, "updated_at": "2026-12-04T00:00:00+00:00"})
+        path = f"/api/managers/{ids['a']}/processing-progress"
+        # Call the aggregation directly before this transaction commits.
+        result = mail_summary(settings, boxes[:2], {"state": "idle"})
+        assert result["total"] is None and result["known_total"] == 150
+        assert result["parsed"] == 100 and result["pending_mailboxes"] == 1
+        save_mail_inventory(settings, second.id, {"scope": mailbox_scope(second), "total": 50,
+            "parsed": 40, "last_sync": None, "updated_at": "2026-12-04T01:00:00+00:00"})
+        second_id = second.id
+    result = client.get(path).json()["mail_overall"]
+    assert (result["total"], result["parsed"], result["scanned_mailboxes"]) == (200, 140, 2)
+    assert result["updated_at"] == "2026-12-04T00:00:00+00:00"
+    # A cache from an earlier transaction cannot claim current completion.
+    with app.state.factory.begin() as db:
+        db.get(Mailbox, second_id).last_sync = "2026-12-04T02:00:00+00:00"
+    assert client.get(path).json()["mail_overall"]["total"] is None
+    with app.state.factory.begin() as db:
+        db.get(Mailbox, second_id).last_sync = None
+        db.get(Mailbox, second_id).since = "2026-12-01"
+    result = client.get(path).json()["mail_overall"]
+    assert result["total"] is None and result["parsed"] == 100
+    (progress_directory(settings) / "mailboxes" / f"{second_id}.json").write_text("{partial")
+    assert client.get(path).json()["mail_overall"] == result
+
+
+def test_mail_overall_spans_batches_folders_and_retries(env, monkeypatch):
+    from email.message import EmailMessage
+    from app.mail_sync import sync_mailbox
+    import app.mail_sync as sync_module
+
+    app, client, ids = env
+    settings = app.state.settings
+    login(client)
+    message = EmailMessage()
+    message.set_content("测试邮件")
+    raw = message.as_bytes()
+    reject = True
+    samples = []
+
+    class FakeIMAP:
+        def __init__(self, *_args, **_kwargs):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            pass
+        def login(self, *_args):
+            pass
+        def list_folders(self):
+            return [((), "/", "INBOX"), ((), "/", "Archive")]
+        def select_folder(self, folder, readonly=False):
+            assert readonly
+            self.folder = folder
+            return {b"UIDVALIDITY": 7}
+        def search(self, _criteria):
+            return list(range(1, 121 if self.folder == "INBOX" else 31))
+        def fetch(self, uids, fields):
+            uid = uids[0]
+            if fields == ["RFC822.SIZE", "INTERNALDATE"]:
+                return {uid: {b"RFC822.SIZE": settings.max_upload + 1 if reject and self.folder == "INBOX" and uid == 1 else len(raw)}}
+            assert fields == ["BODY.PEEK[]"]
+            return {uid: {b"BODY[]": raw}}
+
+    for suffix, value in [("HOST", "test.invalid"), ("USER", "test"), ("PASSWORD", "test")]:
+        monkeypatch.setenv("PROGRESS_MAIL_" + suffix, value)
+    with app.state.factory.begin() as db:
+        box = Mailbox(manager_id=ids["a"], label="Test", env_prefix="PROGRESS_MAIL", since="2026-01-01", enabled=True, all_folders=True)
+        db.add(box)
+        db.flush()
+        box_id = box.id
+    original = sync_module.report_phase
+    def capture(*args, **kwargs):
+        original(*args, **kwargs)
+        overall = (kwargs.get("mail") or {}).get("overall")
+        if overall:
+            samples.append(overall.copy())
+            if overall["parsed"] == 25:
+                # API sees live counts while the mailbox transaction is open.
+                progress = client.get(f"/api/managers/{ids['a']}/processing-progress").json()
+                assert progress["mail_overall"]["parsed"] == 25
+                assert "overall" not in progress["worker"]["mail"]
+    monkeypatch.setattr(sync_module, "report_phase", capture)
+    path = f"/api/managers/{ids['a']}/processing-progress"
+    with WorkerProgress(settings):
+        assert sync_mailbox(app.state.factory, settings, box_id, FakeIMAP) == 100
+    result = client.get(path).json()["mail_overall"]
+    assert (result["total"], result["parsed"]) == (150, 100)
+    assert all(item["total"] == 150 for item in samples)
+    assert [item["parsed"] for item in samples] == sorted(item["parsed"] for item in samples)
+    assert sync_mailbox(app.state.factory, settings, box_id, FakeIMAP) == 49
+    result = client.get(path).json()["mail_overall"]
+    assert (result["total"], result["parsed"]) == (150, 149)
+    reject = False
+    assert sync_mailbox(app.state.factory, settings, box_id, FakeIMAP) == 1
+    assert sync_mailbox(app.state.factory, settings, box_id, FakeIMAP) == 0
+    result = client.get(path).json()
+    assert result["mail_overall"]["parsed"] == result["mail_overall"]["total"] == 150
+    assert result["mailboxes"]["message_errors"] == 0
 
 
 def test_review_drilldown_matches_counts_paginates_and_reuses_issues(env):
