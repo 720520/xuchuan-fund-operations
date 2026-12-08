@@ -350,6 +350,7 @@ def register_valuation_routes(app, db, user, settings, get_document):
         if snapshot_id and not chosen:
             raise HTTPException(404,'版本不属于该产品及估值日')
         chosen=chosen or versions[0]
+        source_job=session.scalar(select(ParseJob).where(ParseJob.document_id==chosen.document_id))
         sources=list(session.scalars(select(Document).join(ValuationImport,ValuationImport.document_id==Document.id)
             .where(ValuationImport.snapshot_id==chosen.id).order_by(Document.received_at,Document.id)))
         previous=session.scalar(select(ValuationSelection).where(ValuationSelection.product_id==product_id,
@@ -364,7 +365,9 @@ def register_valuation_routes(app, db, user, settings, get_document):
             'versions':[{'id':v.id,'created_at':v.created_at,'valid':v.valid,'summary':v.payload['summary'],
                          'holdings_count':len(v.payload['holdings'])} for v in versions],
             'sources':[source_result(session,actor,d) for d in sources],
-            'primary_document_id':chosen.document_id,'nav_check':nav_check(session,chosen),'comparison':comparison}
+            'primary_document_id':chosen.document_id,
+            'source_parse_status':source_job.status if source_job else None,
+            'nav_check':nav_check(session,chosen),'comparison':comparison}
 
     @app.post('/api/products/{product_id}/valuations/{day}/select')
     def choose(product_id:str,day:str,data:SelectVersion,actor=Depends(user),session=Depends(db,scope='function')):

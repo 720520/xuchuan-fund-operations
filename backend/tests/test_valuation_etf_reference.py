@@ -10,6 +10,7 @@ from app.models import Document, NavRecord, ValuationSelection, ValuationSnapsho
 from app.services import archive
 from app.valuation_parser import parse_valuation
 from app.valuations import process_valuation_document
+from app.worker import parse_one
 from conftest import login
 from test_valuation_ebscn import statement
 
@@ -115,16 +116,29 @@ def test_reparse_preserves_old_snapshot_requires_selection_and_is_idempotent(env
             old_id = job.snapshot_id
             old_payload = db.get(ValuationSnapshot, old_id).payload
             assert job.status == 'needs_review'
+    path = f"/api/products/{product['id']}/valuations/2026-11-24"
+    detail = client.get(path).json()
+    assert detail['primary_document_id'] == document_id
+    assert detail['source_parse_status'] == 'review'
+    response = client.post(f"/api/documents/{detail['primary_document_id']}/reparse")
+    assert response.status_code == 200, response.text
+    assert client.get(path).json()['source_parse_status'] == 'queued'
+    assert parse_one(app.state.factory, app.state.settings)
     with app.state.factory.begin() as db:
-        job = process_valuation_document(db, app.state.settings, db.get(Document, document_id), retry=True)
+        from app.models import ValuationImport
+        job = db.get(ValuationImport, document_id)
         new_id = job.snapshot_id
         assert job.status == 'succeeded' and new_id != old_id
         assert db.get(ValuationSnapshot, old_id).payload == old_payload
         selection = db.get(ValuationSelection, (product['id'], '2026-11-24'))
         assert selection.status == 'conflict' and selection.snapshot_id is None
         assert db.scalar(select(func.count()).select_from(NavRecord)) == 0
-    path = f"/api/products/{product['id']}/valuations/2026-11-24"
     detail = client.get(path).json()
+    # The preserved old snapshot has no current import sources, but its original
+    # remains available to the reparse action and exposes the completed job.
+    assert detail['snapshot_id'] == old_id and detail['sources'] == []
+    assert detail['primary_document_id'] == document_id
+    assert detail['source_parse_status'] == 'completed'
     selected = client.post(path+'/select', json={
         'snapshot_id': new_id, 'revision': detail['revision'], 'reason': '核对原件，修复辅助估值重复加总',
     })

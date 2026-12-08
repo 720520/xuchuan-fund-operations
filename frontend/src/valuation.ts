@@ -21,6 +21,7 @@ export type ValuationDetail = {
   };
   versions: { id: string; valid: boolean; created_at: string; summary: ValuationSummary; holdings_count: number }[];
   primary_document_id: string;
+  source_parse_status?: string | null;
   sources: { id: string; filename: string; received_at: string; can_download: boolean; mail_ids: string[] }[];
   nav_check: { status: string; message: string; fields: { field: string; valuation: string | null; nav: string | null; difference: string | null; status: string }[] };
   comparison: { status: string; message?: string; before_date?: string; after_date?: string; net_assets_change?: string; shares_change?: string;

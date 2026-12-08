@@ -1,4 +1,4 @@
-import { Fragment, useId, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis, CartesianGrid } from "recharts";
 import { number, post, timestamp } from "../api";
 import { useQueryResource } from "../query-resource";
@@ -23,14 +23,31 @@ export function ValuationPanel({ productId, revision, canWrite, onOpenMail, onSa
   const [category, setCategory] = useState("全部"), [page, setPage] = useState(0);
   const [sourceRow, setSourceRow] = useState<number | null>(null), [sources, setSources] = useState(false);
   const [localRevision, setLocalRevision] = useState(0), [busy, setBusy] = useState(false), [error, setError] = useState(""), [reason, setReason] = useState("");
+  const [reparsing, setReparsing] = useState(false), [reparseNotice, setReparseNotice] = useState("");
   const dates = useQueryResource<ValuationDates>(`/products/${productId}/valuations${before ? `?before=${before}` : ""}`, revision + localRevision);
   const days = dates.data?.items || [];
   const day = date || days[0]?.date || "";
   const state = useQueryResource<ValuationDetail>(day ? `/products/${productId}/valuations/${day}${candidate ? `?snapshot_id=${candidate}` : ""}` : null, revision + localRevision);
   const detail = state.data, payload = detail?.payload, summary = payload?.summary;
-  function changeDate(value: string) { setDate(value); setCandidate(""); setReason(""); setCategory("全部"); setPage(0); setSourceRow(null); setError(""); }
+  const parsePending = ["queued", "processing"].includes(detail?.source_parse_status || "");
+  useEffect(() => {
+    if (!parsePending) return;
+    const timer = window.setInterval(() => setLocalRevision(v => v + 1), 4000);
+    return () => window.clearInterval(timer);
+  }, [parsePending, productId, day, candidate]);
+  function changeDate(value: string) { setDate(value); setCandidate(""); setReason(""); setCategory("全部"); setPage(0); setSourceRow(null); setError(""); setReparseNotice(""); }
+  async function reparse() {
+    if (!canWrite || !detail?.primary_document_id || busy || reparsing || parsePending || state.loading) return;
+    setReparsing(true); setError(""); setReparseNotice("");
+    try {
+      await post(`/documents/${detail.primary_document_id}/reparse`);
+      setReparseNotice("已提交当前版本原件的重新解析。处理期间会自动刷新；如生成新版本，请在“查看版本”中核对并确认采用。");
+      setLocalRevision(v => v + 1);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "重新解析提交失败，请重试"); }
+    finally { setReparsing(false); }
+  }
   async function selectVersion() {
-    if (!detail || busy) return;
+    if (!detail || busy || reparsing || parsePending || state.loading) return;
     setBusy(true); setError("");
     try {
       await post(`/products/${productId}/valuations/${day}/select`, { snapshot_id: detail.snapshot_id, revision: detail.revision, reason });
@@ -48,25 +65,29 @@ export function ValuationPanel({ productId, revision, canWrite, onOpenMail, onSa
   const curve = days.filter(d => d.status === "ready" && d.summary).map(d => ({ date: d.date, nav: Number(d.summary!.unit_nav) })).reverse();
   return <div className="valuation-workspace">
     <div className="valuation-toolbar"><div><h2>估值明细</h2><span className="muted">产品总口径 · 金额默认万元</span></div><div className="row-actions">
-      <label>估值日期 <select aria-label="估值日期" value={day} onChange={e => changeDate(e.target.value)}>
+      <label>估值日期 <select aria-label="估值日期" value={day} disabled={busy || reparsing} onChange={e => changeDate(e.target.value)}>
         {date && !days.some(d => d.date === date) && <option value={date}>{date}</option>}
         {days.map(d => <option key={d.date} value={d.date}>{d.date}{d.status !== "ready" ? " · 待核对" : ""}</option>)}
       </select></label>
-      {dates.data?.next_before && <Button variant="ghost" onClick={() => { setBefore(dates.data!.next_before!); changeDate(""); }}>更早日期</Button>}
-      {before && <Button variant="ghost" onClick={() => { setBefore(""); changeDate(""); }}>回到最近</Button>}
+      {dates.data?.next_before && <Button variant="ghost" disabled={busy || reparsing} onClick={() => { setBefore(dates.data!.next_before!); changeDate(""); }}>更早日期</Button>}
+      {before && <Button variant="ghost" disabled={busy || reparsing} onClick={() => { setBefore(""); changeDate(""); }}>回到最近</Button>}
+      {canWrite && <Button variant="outline" disabled={!detail?.primary_document_id || state.loading || busy || reparsing || parsePending} onClick={() => void reparse()}>
+        {reparsing ? "正在提交…" : parsePending ? "解析处理中…" : "重新解析"}
+      </Button>}
       <Button variant="outline" onClick={() => setSources(v => !v)} aria-expanded={sources}>核对与来源</Button>
     </div></div>
     <ErrorNote error={dates.error || state.error || error} />
+    {(parsePending || reparseNotice) && <p className="inline-note" role="status">{parsePending ? "原件已排队或正在解析，结果会自动刷新。新版本需核对后确认采用。" : reparseNotice}</p>}
     {!detail || !summary || !payload ? <p role="status">{state.loading ? "正在读取该日估值表…" : "未能取得估值明细，请刷新后重试。"}</p> : <>
       <div className="valuation-state"><Status state={detail.status === "ready" ? "completed" : "review"} text={detail.status === "ready" && detail.snapshot_id !== detail.active_snapshot_id ? "保留版本 · 非当前采用" : statusText[detail.status]} /><span>估值日 {detail.date}</span><span>{detail.versions.length}个内容版本 · 当前版本{detail.sources.length}份来源</span></div>
       {(detail.versions.length > 1 || detail.status !== "ready") && <section className="valuation-version">
-        <div className="row-actions"><label>查看版本 <select aria-label="估值版本" value={detail.snapshot_id} onChange={e => { setCandidate(e.target.value); setSourceRow(null); setReason(""); }}>
+        <div className="row-actions"><label>查看版本 <select aria-label="估值版本" value={detail.snapshot_id} disabled={busy || reparsing} onChange={e => { setCandidate(e.target.value); setSourceRow(null); setReason(""); setReparseNotice(""); }}>
           {detail.versions.map((v, i) => <option key={v.id} value={v.id}>版本{i + 1}{v.id === detail.active_snapshot_id ? " · 当前采用" : ""}{!v.valid ? " · 勾稽未通过" : ""} · 净资产{amount(v.summary.net_assets)}万元 · {v.holdings_count}条持仓</option>)}
         </select></label></div>
         <p>同日不同内容分别保留。下方展示所选版本，收到时间更晚不会自动替换已采用版本。</p>
         {canWrite && detail.valid && (detail.status !== "ready" || detail.snapshot_id !== detail.active_snapshot_id) && <form className="valuation-version-form" onSubmit={e => { e.preventDefault(); void selectVersion(); }}>
           <label>采用原因<input required maxLength={2000} aria-label="采用版本的原因" value={reason} onChange={e => setReason(e.target.value)} placeholder="填写已核对的更正依据" /></label>
-          <Button disabled={busy || !reason.trim()} type="submit">{busy ? "正在保存…" : "确认采用此版本"}</Button>
+          <Button disabled={busy || reparsing || parsePending || state.loading || !reason.trim()} type="submit">{busy ? "正在保存…" : "确认采用此版本"}</Button>
         </form>}
         {!detail.valid && <p className="parse-error">该版本勾稽未通过，可查看原件，但不能采用。</p>}
       </section>}
