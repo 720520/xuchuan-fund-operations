@@ -12,7 +12,7 @@ from .parsing import extract_tables
 from .valuation_templates import ledger_layout
 
 VERSION = "citics-ledger:2"
-VALIDATION_VERSION = "valuation-integrity:2"
+VALIDATION_VERSION = "valuation-integrity:3"
 TOLERANCE = Decimal("0.011")
 ACCOUNT = re.compile(r"\d{4}(?:\.[^\s.]+)*(?:\s+[A-Z]+)?$")
 CLASS_LABEL = re.compile(r"－－(资产净值|实收资本|今日单位净值|累计单位净值)其中\[([^]]+)\]\[([^]]+)\]")
@@ -147,6 +147,11 @@ def parse_valuation(filename, content, max_rows=10000):
     if parser_version == 'swhy-ledger:1':
         from .valuation_swhy import validate_derivatives
         checks.append(validate_derivatives(accounts))
+    if parser_version == 'ebscn-ledger:1':
+        from .valuation_ebscn import validate_etf_reference
+        reference_check = validate_etf_reference(accounts)
+        if reference_check is not None:
+            checks.append(reference_check)
     def check(key, label, difference, tolerance=TOLERANCE):
         checks.append({"key":key,"label":label,"status":"passed" if abs(difference)<=tolerance else "failed", "difference":value(difference)})
     net = decimal(summary['net_assets'])
@@ -190,7 +195,7 @@ def parse_valuation(filename, content, max_rows=10000):
         a['is_leaf'] = not sub
         if sub and a['market_value'] is not None:
             amounts=[ledger_amount(c) for c in sub if not (
-                parser_version == 'swhy-ledger:1' and a['level'] == 2
+                parser_version in {'swhy-ledger:1', 'ebscn-ledger:1'} and a['level'] == 2
                 and c.get('ledger_role') == 'valuation_reference')]
             if any(v is None for v in amounts):
                 hierarchy_errors.append({'code':a['code'],'row':a['row'],'reason':'下级市值缺失'})
@@ -234,6 +239,8 @@ def parse_valuation(filename, content, max_rows=10000):
         if not a['is_leaf'] or not a['code'].startswith(('11', '31')):
             continue
         if parser_version == 'swhy-ledger:1' and a.get('ledger_role') in {'offset','valuation_reference'}:
+            continue
+        if parser_version == 'ebscn-ledger:1' and a.get('ledger_role') == 'valuation_reference':
             continue
         if any('冲抵' in index['.'.join(a['code'].split('.')[:level])]['name'] for level in range(1, a['level'])):
             continue

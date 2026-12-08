@@ -72,3 +72,56 @@ def normalize(filename, rows, header):
     if not class_codes:
         raise ValueError('光大估值表缺少可核对产品代码的份额汇总')
     return normalized,header,code,name,day,'ebscn-ledger:1'
+
+
+def validate_etf_reference(accounts):
+    """Prove the EBSCN ETF 99 row repeats gains already in the 01 market value.
+
+    Keep every original amount. Only the verified leaf reference is excluded
+    from hierarchy addition and positions; unfamiliar structures stay in review.
+    """
+    from .valuation_parser import decimal, TOLERANCE
+    index = {a['code']: a for a in accounts}
+    reference = index.get('1105.03.99')
+    if reference is None:
+        return None
+    errors = []
+
+    def error(account, reason):
+        errors.append({'code': account['code'], 'row': account['row'], 'reason': reason})
+
+    def equal(account, field, expected):
+        actual = decimal(account[field])
+        if actual is None or expected is None or abs(actual - expected) > TOLERANCE:
+            label = {'quantity': '数量', 'cost': '成本', 'market_value': '市值', 'valuation_gain': '估值增值'}[field]
+            error(account, f'{label}与ETF持仓成本、市值及估值增值关系不符')
+
+    group, position = index.get('1105.03'), index.get('1105.03.01')
+    children = [a for a in accounts if a['code'].startswith('1105.03.') and a['level'] == 3]
+    leaves = [a for a in accounts if a['code'].startswith('1105.03.01.')]
+    if (group is None or position is None or group['name'] != 'ETF基金'
+            or position['name'] != 'ETF基金成本' or reference['name'] != 'ETF基金估值增值'
+            or {a['code'] for a in children} != {'1105.03.01', '1105.03.99'}
+            or not leaves or any(a['level'] != 4 for a in leaves)
+            or any(a['code'].startswith('1105.03.99.') for a in accounts)):
+        error(reference, 'ETF成本与辅助估值科目结构尚未适配')
+    else:
+        for a in [group, position, *leaves]:
+            cost, market_value = decimal(a['cost']), decimal(a['market_value'])
+            equal(a, 'valuation_gain', market_value - cost
+                  if market_value is not None and cost is not None else None)
+        for field in ('quantity', 'cost', 'market_value', 'valuation_gain'):
+            amounts = [decimal(a[field]) for a in leaves]
+            total = sum(amounts, Decimal(0)) if all(v is not None for v in amounts) else None
+            equal(position, field, total)
+            equal(group, field, decimal(position[field]))
+        for field in ('cost', 'market_value'):
+            equal(reference, field, decimal(position['valuation_gain']))
+        for field in ('quantity', 'unit_cost', 'price', 'valuation_gain'):
+            if decimal(reference[field]) not in (None, Decimal(0)):
+                error(reference, '辅助估值行不应产生数量、价格或新增损益')
+    if not errors:
+        reference['ledger_role'] = 'valuation_reference'
+    return {'key': 'ebscn_etf_reference', 'label': 'ETF辅助估值增值与持仓及汇总一致',
+            'status': 'failed' if errors else 'passed', 'errors': errors,
+            'reference_rows': [reference['row']] if not errors else []}
