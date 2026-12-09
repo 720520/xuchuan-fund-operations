@@ -2,8 +2,8 @@
 from sqlalchemy import select
 
 from .exceptions import find_issue, open_issue
-from .models import Document, EffectiveNav, NavRecord, Product, ShareClass, ValuationSnapshot
-from .security import audit
+from .models import Document, DocumentMaterial, EffectiveNav, NavRecord, Product, ShareClass, ValuationSnapshot
+from .security import audit, require
 from .storage import read_verified
 
 
@@ -13,7 +13,7 @@ def total_share(db, product_id):
     return shares[0] if len(shares) == 1 else None
 
 
-def selected_valuation_nav(db, settings, selection, actor=None, *, allow_history=False):
+def selected_valuation_nav(db, settings, selection, actor=None, *, allow_history=False, explicit_selection=False):
     from .nav import add_nav
     from .valuations import lock_manager, processing_allowed, resolve_valuation_product
 
@@ -27,7 +27,15 @@ def selected_valuation_nav(db, settings, selection, actor=None, *, allow_history
     if product.lifecycle_status in {'archived', 'liquidated'}:
         return {'status': 'product_inactive', 'record_ids': []}
     document = db.get(Document, snapshot.document_id)
-    if not processing_allowed(db, document):
+    if explicit_selection:
+        # The user has separately confirmed this exact version. This exception
+        # is scoped to this call and never enables background mail processing.
+        for action in ('write', 'archive', 'investor_read'):
+            require(db, actor, document.manager_id, action)
+        material = db.get(DocumentMaterial, document.id)
+        if material and material.category != 'nav_valuation':
+            return {'status': 'source_stopped', 'record_ids': [], 'error': '附件已改为非估值资料，请核对资料分类'}
+    elif not processing_allowed(db, document):
         return {'status': 'source_stopped', 'record_ids': []}
     share = total_share(db, product.id)
     if not share:

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useId, useState } from "react";
 import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis, CartesianGrid } from "recharts";
 import { number, post, timestamp } from "../api";
 import { useQueryResource } from "../query-resource";
-import { valuationAmount as amount, valuationPage, type ValuationDates, type ValuationDetail } from "../valuation";
+import { valuationAmount as amount, valuationPage, valuationReparseMessage, type ValuationDates, type ValuationDetail, type ValuationReparseResult } from "../valuation";
 import { Button } from "./ui/button";
 import { Empty, ErrorNote, Status } from "./workspace-primitives";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
@@ -24,24 +24,43 @@ export function ValuationPanel({ productId, revision, canWrite, onOpenMail, onSa
   const [sourceRow, setSourceRow] = useState<number | null>(null), [sources, setSources] = useState(false);
   const [localRevision, setLocalRevision] = useState(0), [busy, setBusy] = useState(false), [error, setError] = useState(""), [reason, setReason] = useState("");
   const [reparsing, setReparsing] = useState(false), [reparseNotice, setReparseNotice] = useState("");
+  const [reparseRequest, setReparseRequest] = useState<{ documentId: string; requestId: string | null; productId: string; day: string; handled: boolean } | null>(null);
   const dates = useQueryResource<ValuationDates>(`/products/${productId}/valuations${before ? `?before=${before}` : ""}`, revision + localRevision);
   const days = dates.data?.items || [];
   const day = date || days[0]?.date || "";
   const state = useQueryResource<ValuationDetail>(day ? `/products/${productId}/valuations/${day}${candidate ? `?snapshot_id=${candidate}` : ""}` : null, revision + localRevision);
   const detail = state.data, payload = detail?.payload, summary = payload?.summary;
-  const parsePending = ["queued", "processing"].includes(detail?.source_parse_status || "");
+  const tracking = reparseRequest?.productId === productId && reparseRequest.day === day && !reparseRequest.handled;
+  const reparseState = useQueryResource<ValuationReparseResult>(tracking ? `/documents/${reparseRequest.documentId}/reparse` : null, localRevision);
+  const parsePending = Boolean(tracking) || ["queued", "processing"].includes(detail?.source_parse_status || "");
   useEffect(() => {
     if (!parsePending) return;
     const timer = window.setInterval(() => setLocalRevision(v => v + 1), 4000);
     return () => window.clearInterval(timer);
   }, [parsePending, productId, day, candidate]);
-  function changeDate(value: string) { setDate(value); setCandidate(""); setReason(""); setCategory("全部"); setPage(0); setSourceRow(null); setError(""); setReparseNotice(""); }
+  useEffect(() => {
+    const result = reparseState.data;
+    if (!tracking || !result || reparseState.loading) return;
+    if (result.request_id !== reparseRequest.requestId) {
+      setReparseNotice("该原件已有另一条重新解析请求，请刷新查看最新处理结果。");
+    } else {
+      if (["queued", "processing"].includes(result.status)) return;
+      setReparseNotice(valuationReparseMessage(result));
+      if (result.snapshot_id && result.product_id === productId && result.date === day) {
+        setCandidate(result.snapshot_id); setReason(""); setSourceRow(null);
+      }
+    }
+    setReparseRequest(previous => previous ? { ...previous, handled: true } : null);
+    setLocalRevision(v => v + 1);
+  }, [tracking, reparseState.data, reparseState.loading, reparseRequest, productId, day]);
+  function changeDate(value: string) { setDate(value); setCandidate(""); setReason(""); setCategory("全部"); setPage(0); setSourceRow(null); setError(""); setReparseNotice(""); setReparseRequest(null); }
   async function reparse() {
     if (!canWrite || !detail?.primary_document_id || busy || reparsing || parsePending || state.loading) return;
     setReparsing(true); setError(""); setReparseNotice("");
     try {
-      await post(`/documents/${detail.primary_document_id}/reparse`);
-      setReparseNotice("已提交当前版本原件的重新解析。处理期间会自动刷新；如生成新版本，请在“查看版本”中核对并确认采用。");
+      const response = await post<{ request_id: string | null }>(`/documents/${detail.primary_document_id}/reparse`);
+      setReparseRequest({ documentId: detail.primary_document_id, requestId: response.request_id, productId, day, handled: false });
+      setReparseNotice("已提交当前附件，将使用当前规则重新解析。");
       setLocalRevision(v => v + 1);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "重新解析提交失败，请重试"); }
     finally { setReparsing(false); }
@@ -76,10 +95,10 @@ export function ValuationPanel({ productId, revision, canWrite, onOpenMail, onSa
       </Button>}
       <Button variant="outline" onClick={() => setSources(v => !v)} aria-expanded={sources}>核对与来源</Button>
     </div></div>
-    <ErrorNote error={dates.error || state.error || error} />
-    {(parsePending || reparseNotice) && <p className="inline-note" role="status">{parsePending ? "原件已排队或正在解析，结果会自动刷新。新版本需核对后确认采用。" : reparseNotice}</p>}
+    <ErrorNote error={dates.error || state.error || reparseState.error || error} />
+    {(parsePending || reparseNotice || ["skipped", "review"].includes(detail?.source_parse_status || "")) && <p className="inline-note" role="status">{parsePending ? "正在使用当前规则重新解析原件，完成后自动展示本次结果。" : reparseNotice || detail?.source_parse_message || "原件尚未完成解析，可点击重新解析复核当前附件。"}</p>}
     {!detail || !summary || !payload ? <p role="status">{state.loading ? "正在读取该日估值表…" : "未能取得估值明细，请刷新后重试。"}</p> : <>
-      <div className="valuation-state"><Status state={detail.status === "ready" ? "completed" : "review"} text={detail.status === "ready" && detail.snapshot_id !== detail.active_snapshot_id ? "保留版本 · 非当前采用" : statusText[detail.status]} /><span>估值日 {detail.date}</span><span>{detail.versions.length}个内容版本 · 当前版本{detail.sources.length}份来源</span></div>
+      <div className="valuation-state"><Status state={detail.status === "ready" ? "completed" : "review"} text={detail.valid && detail.snapshot_id !== detail.active_snapshot_id ? "校验通过 · 待确认采用" : detail.status === "ready" && detail.snapshot_id !== detail.active_snapshot_id ? "保留版本 · 非当前采用" : statusText[detail.status]} /><span>估值日 {detail.date}</span><span>{detail.versions.length}个内容版本 · 当前版本{detail.sources.length}份来源</span></div>
       {(detail.versions.length > 1 || detail.status !== "ready") && <section className="valuation-version">
         <div className="row-actions"><label>查看版本 <select aria-label="估值版本" value={detail.snapshot_id} disabled={busy || reparsing} onChange={e => { setCandidate(e.target.value); setSourceRow(null); setReason(""); setReparseNotice(""); }}>
           {detail.versions.map((v, i) => <option key={v.id} value={v.id}>版本{i + 1}{v.id === detail.active_snapshot_id ? " · 当前采用" : ""}{!v.valid ? " · 勾稽未通过" : ""} · 净资产{amount(v.summary.net_assets)}万元 · {v.holdings_count}条持仓</option>)}

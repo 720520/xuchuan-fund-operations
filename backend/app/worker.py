@@ -54,7 +54,8 @@ def parse_one(factory, settings):
                 select(ParseJob)
                 .where(
                     ParseJob.status == "queued",
-                    ParseJob.document_id.in_(allowed_parse_documents()),
+                    or_(ParseJob.document_id.in_(allowed_parse_documents()),
+                        ParseJob.result['manual_reparse']['pending'].as_boolean().is_(True)),
                 )
                 .order_by(ParseJob.updated_at)
                 .with_for_update(skip_locked=True)
@@ -80,6 +81,7 @@ def parse_one(factory, settings):
                 if job.status == "queued":
                     job.status, job.updated_at = "review", now()
                     job.result = {
+                        **({'manual_reparse': {**job.result['manual_reparse'], 'pending': False}} if (job.result or {}).get('manual_reparse') else {}),
                         "errors": [
                             {"reason": "解析事务失败，原件仍保留；请联系管理员或重试"}
                         ]

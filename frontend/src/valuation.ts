@@ -22,12 +22,28 @@ export type ValuationDetail = {
   versions: { id: string; valid: boolean; created_at: string; summary: ValuationSummary; holdings_count: number }[];
   primary_document_id: string;
   source_parse_status?: string | null;
+  source_parse_message?: string | null;
   sources: { id: string; filename: string; received_at: string; can_download: boolean; mail_ids: string[] }[];
   nav_check: { status: string; message: string; fields: { field: string; valuation: string | null; nav: string | null; difference: string | null; status: string }[] };
   comparison: { status: string; message?: string; before_date?: string; after_date?: string; net_assets_change?: string; shares_change?: string;
     holdings?: { code: string; name: string; category: string; direction: string | null; before: string | null; after: string | null; kind: string }[];
     accounts?: { code: string; name: string; before: string | null; after: string | null; difference: string | null }[] };
 };
+
+export type ValuationReparseResult = {
+  request_id: string | null; status: string; updated_at: string;
+  snapshot_id: string | null; product_id: string | null; date: string | null;
+  valid: boolean | null; reused: boolean; message: string;
+};
+
+export function valuationReparseMessage(result: ValuationReparseResult) {
+  if (["queued", "processing"].includes(result.status)) return "正在使用当前规则重新解析原件，完成后自动展示本次结果。";
+  if (result.status === "skipped") return result.message || "本次重新解析未执行，请检查权限或资料分类。";
+  if (!result.snapshot_id) return result.message || "重新解析失败，原件已保留，请重试。";
+  if (!result.valid) return "重新解析后仍有校验差异，请查看本次版本的“核对与来源”。";
+  const outcome = result.reused ? "重新解析完成，结果与已有版本一致，校验通过。" : "重新解析完成，本次版本校验通过。";
+  return `${outcome}如尚未采用，请核对后确认采用。${result.message ? ` ${result.message}` : ""}`;
+}
 
 export function valuationPage(holdings: ValuationHolding[], category: string, page: number, pageSize = 15) {
   const filtered = holdings.filter(h => category === "全部" || h.category === category);

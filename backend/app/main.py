@@ -2905,10 +2905,8 @@ def create_app(settings=None):
     def reparse(
         document_id: str, actor=Depends(user), session=Depends(db, scope="function")
     ):
-        doc = session.get(Document, document_id)
-        if not doc:
-            raise HTTPException(404, "原件不存在")
-        require(session, actor, doc.manager_id, "member")
+        doc = get_document(session, actor, document_id)
+        require(session, actor, doc.manager_id, "write")
         material = session.get(DocumentMaterial, doc.id)
         if material and material.category != "nav_valuation":
             raise HTTPException(422, "该资料已确认为非净值类别，不进入净值解析")
@@ -2917,9 +2915,36 @@ def create_app(settings=None):
         )
         if not job:
             raise HTTPException(422, "原始邮件不直接解析，请选择附件")
+        if job.status in {"queued", "processing"} and (job.result or {}).get('manual_reparse', {}).get('pending'):
+            return {**row(job), "request_id": (job.result or {}).get('manual_reparse', {}).get('request_id')}
+        from .valuation_parser import is_valuation_file
+        if is_valuation_file(doc.filename):
+            job.result = {'manual_reparse': {'request_id': uid(), 'actor_id': actor.id,
+                'document_id': doc.id, 'requested_at': now(), 'pending': True}}
         job.status, job.updated_at = "queued", now()
-        audit(session, actor, doc.manager_id, "document.reparse_requested", doc.id)
-        return row(job)
+        request = (job.result or {}).get('manual_reparse', {})
+        audit(session, actor, doc.manager_id, "document.reparse_requested", doc.id,
+              {'scope': 'current_attachment', 'request_id': request.get('request_id')})
+        return {**row(job), 'request_id': request.get('request_id')}
+
+    @app.get("/api/documents/{document_id}/reparse")
+    def reparse_status(document_id: str, actor=Depends(user), session=Depends(db, scope="function")):
+        doc = get_document(session, actor, document_id)
+        job = session.scalar(select(ParseJob).where(ParseJob.document_id == doc.id))
+        if not job:
+            raise HTTPException(404, "解析任务不存在")
+        from .models import ValuationSnapshot
+        result = job.result or {}
+        snapshot_id = result.get('valuation_snapshot_id')
+        snapshot = session.get(ValuationSnapshot, snapshot_id) if snapshot_id else None
+        return {'request_id': result.get('manual_reparse', {}).get('request_id'),
+                'status': job.status, 'updated_at': job.updated_at,
+                'snapshot_id': snapshot.id if snapshot else None,
+                'product_id': snapshot.product_id if snapshot else None,
+                'date': snapshot.valuation_date if snapshot else None,
+                'valid': snapshot.valid if snapshot else None,
+                'reused': result.get('reused_snapshot', False),
+                'message': result.get('skip_reason') or '; '.join(e.get('reason', '') for e in result.get('errors', []))}
 
     @app.post("/api/documents/{document_id}/confirm-product", status_code=201)
     def confirm_document_product(

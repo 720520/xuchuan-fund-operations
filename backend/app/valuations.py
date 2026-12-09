@@ -47,8 +47,22 @@ def eligible():
     return ~stopped_mail.exists() & ~stopped_material.exists() & ~stopped_parse.exists()
 
 
-def processing_allowed(db, document, *, check_resume=True, sources=None):
+def processing_allowed(db, document, *, check_resume=True, sources=None, manual_reparse=False):
     """Recheck source and ancestor stops at execution time, including archives."""
+    if manual_reparse:
+        from .models import User
+        job = db.scalar(select(ParseJob).where(ParseJob.document_id == document.id))
+        request = (job.result or {}).get('manual_reparse', {}) if job else {}
+        actor = db.get(User, request.get('actor_id')) if request.get('actor_id') else None
+        if (not job or not request.get('pending') or job.status not in {'queued', 'processing'} or
+                request.get('document_id') != document.id or not actor or not actor.active):
+            return False
+        permissions = rights(db, actor, document.manager_id)
+        material = db.get(DocumentMaterial, document.id)
+        # One explicit attachment request bypasses mail disposition, never
+        # permissions or a material explicitly classified as non-valuation.
+        return bool(permissions['write'] and permissions['archive'] and permissions['investor_read'] and
+                    (not material or material.category == 'nav_valuation'))
     pending, seen = [document], set()
     while pending:
         doc = pending.pop()
@@ -92,7 +106,7 @@ def discover(db, limit=50):
     db.flush()
 
 
-def sync_parse_job(db, document, snapshot, error, actor=None, candidate=None, nav_result=None, parser_version=None):
+def sync_parse_job(db, document, snapshot, error, actor=None, candidate=None, nav_result=None, parser_version=None, reused=False):
     job = db.scalar(select(ParseJob).where(ParseJob.document_id==document.id).with_for_update())
     if not job:
         job=ParseJob(manager_id=document.manager_id,document_id=document.id)
@@ -100,7 +114,9 @@ def sync_parse_job(db, document, snapshot, error, actor=None, candidate=None, na
     job.status, job.updated_at = ('review' if error else 'completed'), now()
     errors = [{'reason': error, **({'candidate': candidate} if candidate else {}),
                **({'code': nav_result['status']} if nav_result else {})}] if error else []
+    request = (job.result or {}).get('manual_reparse')
     job.result={'records':[], 'record_ids':(nav_result or {}).get('record_ids', []), 'parser_version':snapshot.parser_version if snapshot else parser_version or VERSION,
+                **({'manual_reparse': {**request, 'pending': False}} if request else {}), 'reused_snapshot': reused,
                 'valuation_snapshot_id':snapshot.id if snapshot else None,
                 'nav_status':(nav_result or {}).get('status', 'not_imported'),
                 'errors':errors}
@@ -128,9 +144,14 @@ def resolve_valuation_product(db, document, parsed):
     return product
 
 
-def process_valuation_document(db, settings, document, actor=None, retry=False):
+def process_valuation_document(db, settings, document, actor=None, retry=False, manual_reparse=False):
     lock_manager(db, document.manager_id)
-    if not processing_allowed(db, document):
+    pending_job = db.scalar(select(ParseJob).where(ParseJob.document_id == document.id))
+    if (not manual_reparse and pending_job and pending_job.status in {'queued', 'processing'} and
+            (pending_job.result or {}).get('manual_reparse', {}).get('pending')):
+        # Only the parse worker may consume an explicitly requested retry.
+        return db.get(ValuationImport, document.id)
+    if not processing_allowed(db, document, manual_reparse=manual_reparse):
         parse_job=db.scalar(select(ParseJob).where(ParseJob.document_id==document.id))
         if parse_job and parse_job.status in {'queued','processing'}:
             parse_job.status,parse_job.updated_at='skipped',now()
@@ -189,7 +210,10 @@ def process_valuation_document(db, settings, document, actor=None, retry=False):
     if not selection:
         selection=ValuationSelection(manager_id=product.manager_id,product_id=product.id,
             valuation_date=snapshot.valuation_date,snapshot_id=snapshot.id if snapshot.valid else None,
-            status='ready' if snapshot.valid else 'needs_review')
+            status='ready' if snapshot.valid and not manual_reparse else 'needs_review')
+        if manual_reparse:
+            selection.snapshot_id = None
+            selection.status = 'conflict' if snapshot.valid else 'needs_review'
         db.add(selection)
     elif created:
         selection.revision+=1
@@ -207,7 +231,7 @@ def process_valuation_document(db, settings, document, actor=None, retry=False):
                   if selection.snapshot_id == snapshot.id else {'status': 'selection_pending', 'record_ids': []})
     flag_changed_valuation_nav(db, selection, actor)
     sync_parse_job(db,document,snapshot,job.error or nav_result.get('error'),actor,
-                   candidate=nav_result.get('candidate'),nav_result=nav_result)
+                   candidate=nav_result.get('candidate'),nav_result=nav_result,reused=not created)
     audit(db,actor,product.manager_id,'valuation.imported' if created else 'valuation.source_linked',snapshot.id,
           {'document_id':document.id,'product_id':product.id,'valuation_date':snapshot.valuation_date,'valid':snapshot.valid})
     db.flush()
@@ -349,7 +373,7 @@ def register_valuation_routes(app, db, user, settings, get_document):
         chosen=next((v for v in versions if v.id==(snapshot_id or selection.snapshot_id)),None)
         if snapshot_id and not chosen:
             raise HTTPException(404,'版本不属于该产品及估值日')
-        chosen=chosen or versions[0]
+        chosen=chosen or next((v for v in reversed(versions) if v.valid), versions[-1])
         source_job=session.scalar(select(ParseJob).where(ParseJob.document_id==chosen.document_id))
         sources=list(session.scalars(select(Document).join(ValuationImport,ValuationImport.document_id==Document.id)
             .where(ValuationImport.snapshot_id==chosen.id).order_by(Document.received_at,Document.id)))
@@ -367,6 +391,8 @@ def register_valuation_routes(app, db, user, settings, get_document):
             'sources':[source_result(session,actor,d) for d in sources],
             'primary_document_id':chosen.document_id,
             'source_parse_status':source_job.status if source_job else None,
+            'source_parse_message':((source_job.result or {}).get('skip_reason') or
+                '; '.join(e.get('reason', '') for e in (source_job.result or {}).get('errors', []))) if source_job else None,
             'nav_check':nav_check(session,chosen),'comparison':comparison}
 
     @app.post('/api/products/{product_id}/valuations/{day}/select')
@@ -381,6 +407,10 @@ def register_valuation_routes(app, db, user, settings, get_document):
             raise HTTPException(422,'该版本勾稽核对未通过，请取得正确估值表')
         if not data.reason.strip():
             raise HTTPException(422,'请填写采用该版本的原因')
+        get_document(session, actor, candidate.document_id)
+        pending_job = session.scalar(select(ParseJob).where(ParseJob.document_id == candidate.document_id).with_for_update())
+        if pending_job and pending_job.status in {'queued', 'processing'}:
+            raise HTTPException(409, '原件正在解析，请等待本次结果后再确认采用')
         old_id=selection.snapshot_id
         changed=session.execute(update(ValuationSelection).where(ValuationSelection.product_id==product_id,
             ValuationSelection.valuation_date==day,ValuationSelection.revision==data.revision)
@@ -397,7 +427,7 @@ def register_valuation_routes(app, db, user, settings, get_document):
         flag_changed_valuation_nav(session, selection, actor)
         # Selecting a first usable version may fill an empty date, but never
         # switches an already published NAV to a different valuation version.
-        nav_result = selected_valuation_nav(session, settings, selection, actor)
+        nav_result = selected_valuation_nav(session, settings, selection, actor, explicit_selection=True)
         sync_parse_job(session, session.get(Document, candidate.document_id), candidate,
                        nav_result.get('error'), actor, candidate=nav_result.get('candidate'), nav_result=nav_result)
         return {'snapshot_id':candidate.id,'revision':data.revision+1}

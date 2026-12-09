@@ -296,16 +296,24 @@ def organize_completed_nav_documents(db, limit=500):
 
 def process_document(db, settings, document, actor=None):
     from .valuations import processing_allowed
-    if not processing_allowed(db, document):
+    from .valuation_parser import is_valuation_file
+    source_job = db.scalar(select(ParseJob).where(ParseJob.document_id == document.id))
+    request = (source_job.result or {}).get('manual_reparse') if source_job else None
+    manual_reparse = bool(request and request.get('pending') and source_job.status in {'queued', 'processing'} and is_valuation_file(document.filename))
+    if not processing_allowed(db, document, manual_reparse=manual_reparse):
         job = db.scalar(select(ParseJob).where(ParseJob.document_id == document.id))
         if job and job.status in {'queued', 'processing'}:
             job.status, job.updated_at = 'skipped', now()
-            job.result = {**(job.result or {}), 'skip_reason': '来源已停止处理或排队人员权限已变化'}
+            job.result = {**(job.result or {}), 'skip_reason': '重新解析未执行：操作人员权限已变化或附件已改为非估值资料' if manual_reparse else '来源已停止处理或排队人员权限已变化'}
+            if request:
+                job.result = {**job.result, 'manual_reparse': {**request, 'pending': False}}
         return job
-    from .valuation_parser import is_valuation_file
     if is_valuation_file(document.filename):
         from .valuations import process_valuation_document
-        return process_valuation_document(db, settings, document, actor, retry=True)
+        if manual_reparse:
+            from .models import User
+            actor = db.get(User, request['actor_id'])
+        return process_valuation_document(db, settings, document, actor, retry=True, manual_reparse=manual_reparse)
     job = db.scalar(
         select(ParseJob).where(ParseJob.document_id == document.id).with_for_update()
     )
