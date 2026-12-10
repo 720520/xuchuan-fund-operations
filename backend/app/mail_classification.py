@@ -21,6 +21,7 @@ from .models import (
     ParseJob,
     Product,
 )
+from .position_parser import POSITION_STATEMENT_TERMS
 from .storage import read_verified
 
 
@@ -674,7 +675,7 @@ def classify(message: Message, folder=""):
         return Classification("risk_monitoring", "task", "high", 96, "核查风险或投资监督事项")
     if _contains(subject_and_files, ("交易确认", "业务确认", "认购确认", "申购确认", "赎回确认")):
         return Classification("investor_redemption", "receipt", "normal", 98)
-    if _contains(subject_and_files, ("投资人份额", "投资者份额", "持仓份额表")):
+    if _contains(subject_and_files, POSITION_STATEMENT_TERMS):
         return Classification("investor_redemption", "receipt", "normal", 98)
     from .nav_reference import is_reference_mail
     if is_reference_mail(subject, str(message.get('From', ''))):

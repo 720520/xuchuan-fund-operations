@@ -66,6 +66,15 @@ def test_rules_separate_nav_tasks_and_unknown_mail():
     assert classify(message("普通通知", attachment="说明.pdf")).handling_mode == "pending"
 
 
+def test_holder_statement_is_investor_receipt_even_in_valuation_folder():
+    for subject, filename in [
+        ("吉余商指陆号20261208持有人份额表", "管理人20261208持有人份额表.xlsx"),
+        ("资料通知", "管理人20261208持有人份额表.xlsx"),
+    ]:
+        result = classify(message(subject, attachment=filename), "基金估值表")
+        assert (result.category, result.handling_mode) == ("investor_redemption", "receipt")
+
+
 def test_same_attachment_in_changed_email_is_not_parsed_twice(env):
     app, _, ids = env
     with app.state.factory.begin() as db:

@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from io import BytesIO
 from threading import Event
+from zipfile import ZipFile
+import re
 
 import pytest
 from openpyxl import Workbook
@@ -10,7 +12,7 @@ from sqlalchemy import delete, func, select
 
 from app import position_imports as imports
 from app import services
-from app.models import Document, DocumentMaterial, ExceptionTask, InvestorPositionSnapshot, MailItem, PositionImportJob
+from app.models import Document, DocumentMaterial, ExceptionTask, InvestorPositionSnapshot, MailItem, PositionImportJob, ShareClass
 from conftest import login, product
 
 
@@ -25,13 +27,13 @@ def workbook(rows=None, supported=True):
     return buffer.getvalue()
 
 
-def source(app, ids, rows=None, *, tag="one", content=None, received_at=None):
+def source(app, ids, rows=None, *, tag="one", content=None, received_at=None, title=None, filename=None):
     with app.state.factory.begin() as db:
         original = services.archive(db, app.state.settings, ids["a"], f"position-{tag}.eml", f"From: qa@invalid\nSubject: {tag}\n\n{tag}".encode(), "email")
-        mail = MailItem(manager_id=ids["a"], document_id=original.id, title=f"投资人份额 {tag}", sender="qa@invalid", category="investor_redemption", handling_mode="receipt", status="received")
+        mail = MailItem(manager_id=ids["a"], document_id=original.id, title=title or f"投资人份额 {tag}", sender="qa@invalid", category="investor_redemption", handling_mode="receipt", status="received")
         db.add(mail)
         db.flush()
-        doc = services.archive(db, app.state.settings, ids["a"], f"投资人份额-{tag}.xlsx", content if content is not None else workbook(rows), "email_attachment", parent_id=original.id, **({"received_at": received_at} if received_at else {}))
+        doc = services.archive(db, app.state.settings, ids["a"], filename or f"投资人份额-{tag}.xlsx", content if content is not None else workbook(rows), "email_attachment", parent_id=original.id, **({"received_at": received_at} if received_at else {}))
         return doc.id
 
 
@@ -55,6 +57,103 @@ def setup(env):
 
 def row(p, *, day="2026-10-01", name="持仓投资者", units=100):
     return [p["code"], p["name"], name, day, units]
+
+
+def holder_workbook(code="HOLD", name="测试产品HOLD", *, share_class="A", units=25, day="20261208"):
+    """Sanitized Shenwan layout, including its incorrect cached dimension."""
+    book = Workbook()
+    sheet = book.active
+    sheet["A1"] = "投资者份额信息"
+    headers = ["投资者名称", "份额类别", "持有份额", "资产市值", "冻结份额", "冻结市值",
+               "分红方式", "客户类型", "证件类型", "证件号码", "管理人名称", "销售商",
+               "单位净值", "产品代码", "产品备案代码", "份额日期", "产品份额", "份额占比", "净值日期", "产品名称"]
+    for col, header in enumerate(headers, 1):
+        sheet.cell(6, col, header)
+    for rn, cls, amount in [(7, " ", 100), (8, share_class, units)]:
+        for col, value in {1: "测试投资者", 2: cls, 3: amount, 5: 999,
+                           14: code, 15: "FILING01", 16: day, 17: 125,
+                           19: "20261207", 20: name}.items():
+            sheet.cell(rn, col, value)
+    sheet["D10"] = " "
+    sheet["S12"] = "申万宏源证券有限公司"
+    sheet["S13"] = "2026年12月08日"
+    book.create_sheet("Sheet2")
+    raw, result = BytesIO(), BytesIO()
+    book.save(raw)
+    with ZipFile(raw) as src, ZipFile(result, "w") as dst:
+        for item in src.infolist():
+            content = src.read(item.filename)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                content = re.sub(rb'<dimension ref="[^"]+"', b'<dimension ref="A1:S10"', content)
+            dst.writestr(item, content)
+    return result.getvalue()
+
+
+def test_holder_parser_uses_actual_columns_business_date_and_explicit_class():
+    rows = services._position_rows(holder_workbook(units=0))
+    assert [r["row_number"] for r in rows] == [7, 8]
+    assert all(r["product_code"] == "HOLD" and r["product_name"] == "测试产品HOLD" for r in rows)
+    assert all(r["as_of_date"] == "2026-12-08" for r in rows)
+    assert [r["units"] for r in rows] == [100, 0]
+    assert [services._position_share_name(r) for r in rows] == ["总", "A类"]
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"share_class": "未知"}, {"share_class": "A", "name": "测试产品HOLDB类"},
+    {"units": -1}, {"units": "0.0000001"}, {"day": "20260230"},
+])
+def test_holder_parser_retains_invalid_business_rows(kwargs):
+    rows = services._position_rows(holder_workbook(**kwargs))
+    assert rows[1]["row_number"] == 8 and rows[1]["error_code"] == "invalid_row"
+
+
+@pytest.mark.parametrize("term_in", ["title", "filename"])
+def test_holder_discovery_repairs_unknown_mail_and_imports_classes_once(setup, term_in):
+    app, _, ids, p = setup
+    doc_id = source(app, ids, content=holder_workbook(p["code"], p["name"]),
+                    title="产品持有人份额表" if term_in == "title" else "资料通知",
+                    filename="管理人20261208持有人份额表.xlsx" if term_in == "filename" else "附件.xlsx")
+    with app.state.factory.begin() as db:
+        doc = db.get(Document, doc_id)
+        original_hash = doc.sha256
+        mail = db.scalar(select(MailItem).where(MailItem.document_id == doc.parent_id))
+        mail.category, mail.handling_mode, mail.status = "unknown", "pending", "pending"
+        mail_id = mail.id
+    assert imports.run_position_imports(app.state.factory, app.state.settings) == 1
+    assert job_for(app, doc_id).summary == {"imported_rows": 2, "duplicate_rows": 0, "issue_rows": 0}
+    with app.state.factory() as db:
+        holdings = db.execute(select(ShareClass.name, InvestorPositionSnapshot.units).join(
+            InvestorPositionSnapshot, InvestorPositionSnapshot.share_id == ShareClass.id)).all()
+        assert set(holdings) == {("总", 100), ("A类", 25)}
+        assert db.get(MailItem, mail_id).category == "investor_redemption"
+        assert db.get(DocumentMaterial, doc_id).sensitivity == "investor_sensitive"
+        assert db.get(Document, doc_id).sha256 == original_hash
+    before = {s.id for s in snapshots(app)}
+    assert imports.run_position_imports(app.state.factory, app.state.settings) == 0
+    assert {s.id for s in snapshots(app)} == before
+
+
+def test_holder_code_and_name_mismatch_cannot_import_into_known_product(setup):
+    app, _, ids, p = setup
+    doc_id = source(app, ids, content=holder_workbook(p["code"], "另一产品"))
+    imports.run_position_imports(app.state.factory, app.state.settings)
+    job = job_for(app, doc_id)
+    assert job.status == "needs_review"
+    assert all(r["error_code"] == "product_identity_mismatch" for r in job.rows)
+    assert snapshots(app) == []
+
+
+def test_holder_discovery_respects_manual_stop(setup):
+    app, _, ids, p = setup
+    doc_id = source(app, ids, content=holder_workbook(p["code"], p["name"]),
+                    title="持有人份额表", filename="管理人持有人份额表.xlsx")
+    with app.state.factory.begin() as db:
+        doc = db.get(Document, doc_id)
+        mail = db.scalar(select(MailItem).where(MailItem.document_id == doc.parent_id))
+        mail.classification_source, mail.handling_mode = "manual", "archive"
+    imports.run_position_imports(app.state.factory, app.state.settings)
+    assert job_for(app, doc_id).error_code == "source_stopped"
+    assert snapshots(app) == []
 
 
 def test_51_files_and_late_old_arrival_are_discovered_without_replaying_success(setup, monkeypatch):

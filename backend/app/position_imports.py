@@ -22,6 +22,7 @@ from .models import (
     InvestorPositionSnapshot, MailItem, Manager, PositionImportJob, Product,
 )
 from .security import audit, require
+from .position_parser import POSITION_STATEMENT_TERMS
 from .storage import read_verified
 
 log = logging.getLogger(__name__)
@@ -131,8 +132,8 @@ def undiscovered_positions():
         MailItem, MailItem.document_id == Document.parent_id,
     ).where(
         Document.filename.ilike("%.xlsx"),
-        or_(MailItem.title.contains("投资人份额"), MailItem.title.contains("投资者份额"),
-            Document.filename.contains("投资人份额"), Document.filename.contains("投资者份额")),
+        or_(*(column.contains(term) for column in (MailItem.title, Document.filename)
+              for term in POSITION_STATEMENT_TERMS)),
         ~exists(select(PositionImportJob.id).where(PositionImportJob.document_id == Document.id)),
     )
 
@@ -178,7 +179,7 @@ def _restore_legacy_rows(session, job, records):
     snapshots = list(session.scalars(select(InvestorPositionSnapshot).where(
         InvestorPositionSnapshot.source_document_id == job.document_id)))
     outcomes, matched = [], set()
-    from .services import _base_product_name, _clean_cell, _share_name
+    from .services import _base_product_name, _clean_cell, _position_share_name
     from .models import ShareClass
     for record in records:
         if record.get("error_code"):
@@ -192,7 +193,7 @@ def _restore_legacy_rows(session, job, records):
                     and _clean_cell(investor.display_name) == _clean_cell(record["investor_name"])
                     and (product.code == record["product_code"] or
                          _base_product_name(product.name) == _base_product_name(record["product_name"]))
-                    and share and share.name == _share_name(record["product_name"])):
+                    and share and share.name == _position_share_name(record)):
                 matches.append(snapshot)
         if len(matches) == 1:
             snapshot = matches[0]

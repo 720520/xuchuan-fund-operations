@@ -1,14 +1,10 @@
 import hashlib
-import io
 import os
 import re
-import warnings
 from datetime import date, datetime
-from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from openpyxl import load_workbook
 from sqlalchemy import delete, or_, select, update
 
 from .db import now
@@ -35,83 +31,9 @@ from .models import (
     ValidationRule,
 )
 from .parsing import business_date, numeric, parse
+from .position_parser import _clean_cell, _position_rows
 from .security import audit
 from .storage import read_verified
-
-
-INVESTOR_POSITION_HEADERS = {
-    "产品代码",
-    "产品名称",
-    "投资者名称",
-    "份额日期",
-    "持有份额",
-}
-
-
-def _clean_cell(value):
-    return re.sub(r"\s+", "", str(value or "").strip())
-
-
-def _position_date(value):
-    if isinstance(value, (date, datetime)):
-        return value.date().isoformat() if isinstance(value, datetime) else value.isoformat()
-    text = str(value or "").strip()
-    match = re.search(r"(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})", text)
-    if not match:
-        match = re.fullmatch(r"(20\d{2})(\d{2})(\d{2})", text)
-    if not match:
-        raise ValueError("份额日期格式无法识别")
-    return date(*(int(part) for part in match.groups())).isoformat()
-
-
-def _position_units(value):
-    text = str(value if value is not None else "").replace(",", "").strip()
-    amount = Decimal(text)
-    if not amount.is_finite() or amount < 0:
-        raise ValueError("持有份额必须是非负数字")
-    return amount
-
-
-def _position_rows(content):
-    """Parse the first supported sheet, retaining invalid rows for operator review."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-    try:
-        for sheet in workbook.worksheets:
-            preview = list(sheet.iter_rows(min_row=1, max_row=min(sheet.max_row or 10, 10), values_only=True))
-            for offset, values in enumerate(preview, 1):
-                headers = [_clean_cell(value) for value in values]
-                if not INVESTOR_POSITION_HEADERS.issubset(set(headers)):
-                    continue
-                indexes = {header: headers.index(header) for header in INVESTOR_POSITION_HEADERS}
-                rows = []
-                for row_number, row in enumerate(sheet.iter_rows(min_row=offset + 1, values_only=True), offset + 1):
-                    if not any(value not in (None, "") for value in row):
-                        continue
-                    def cell(header):
-                        index = indexes[header]
-                        return row[index] if index < len(row) else None
-                    record = {
-                        "row_number": row_number,
-                        "product_code": _clean_cell(cell("产品代码")),
-                        "product_name": str(cell("产品名称") or "").strip(),
-                        "investor_name": str(cell("投资者名称") or "").strip(),
-                    }
-                    try:
-                        if not record["investor_name"]:
-                            raise ValueError("投资者名称缺失")
-                        record["as_of_date"] = _position_date(cell("份额日期"))
-                        record["units"] = _position_units(cell("持有份额"))
-                        if record["units"] >= Decimal("1e18") or record["units"] != record["units"].quantize(Decimal("0.000001")):
-                            raise ValueError("份额精度或范围超限")
-                    except (ValueError, ArithmeticError):
-                        record["error_code"] = "invalid_row"
-                    rows.append(record)
-                return rows
-        return None
-    finally:
-        workbook.close()
 
 
 def _base_product_name(value):
@@ -126,6 +48,10 @@ def _share_name(value):
     letter = match.group(1)
     letter = chr(ord(letter) - 65248) if "Ａ" <= letter <= "Ｚ" or "ａ" <= letter <= "ｚ" else letter
     return f"{letter.upper()}类"
+
+
+def _position_share_name(record):
+    return record.get("share_class") or _share_name(record.get("product_name", ""))
 
 
 def _investor_type(name):
@@ -217,7 +143,7 @@ def import_position_rows(db, settings, document, mail_item, rows, previous_rows=
         product = products_by_code.get(record.get("product_code"))
         possible = products_by_name.get(_base_product_name(record.get("product_name", "")), [])
         product = product or (possible[0] if len(possible) == 1 else None)
-        return (product.id if product else record.get("product_code"), _share_name(record.get("product_name", "")),
+        return (product.id if product else record.get("product_code"), _position_share_name(record),
                 _clean_cell(record.get("investor_name", "")), record.get("as_of_date"))
     identities = Counter(statement_identity(r) for r in rows)
     imported = issues = duplicates = 0
@@ -239,14 +165,14 @@ def import_position_rows(db, settings, document, mail_item, rows, previous_rows=
         outcomes.append(outcome)
         if record.get("error_code"):
             issues += 1
-            outcome.update(error_code="invalid_row", message="投资者名称、份额日期或份额数值无效，请核对原件")
+            outcome.update(error_code="invalid_row", message="投资者名称、份额类别、份额日期或份额数值无效，请核对原件")
             continue
         product = products_by_code.get(record["product_code"])
         if record['product_code'] in aliases:
             alias = aliases[record['product_code']]
             share = db.get(ShareClass, alias.share_id)
             if (_base_product_name(record['product_name']) != _base_product_name(product.name)
-                    or _share_name(record['product_name']) != share.name):
+                    or _position_share_name(record) != share.name):
                 outcome.update(error_code='product_identity_mismatch', message='托管份额代码与已确认产品名称或类别不一致，请核对原件')
                 issues += 1
                 continue
@@ -257,7 +183,7 @@ def import_position_rows(db, settings, document, mail_item, rows, previous_rows=
             outcome.update(error_code="product_not_found", message="产品尚未建档，确认建档后自动接续",
                 candidate={"product_code": record["product_code"],
                            "product_name": _base_product_name(record["product_name"]),
-                           "share_class": _share_name(record["product_name"]),
+                           "share_class": _position_share_name(record),
                            "source_basis": "投资者份额表"})
             issues += 1
             task(
@@ -275,7 +201,12 @@ def import_position_rows(db, settings, document, mail_item, rows, previous_rows=
                 },
             )
             continue
-        share_label = _share_name(record["product_name"])
+        if ("share_class" in record
+                and _base_product_name(record["product_name"]) != _base_product_name(product.name)):
+            outcome.update(error_code="product_identity_mismatch", message="份额表中的产品代码与名称不一致，请核对原件")
+            issues += 1
+            continue
+        share_label = _position_share_name(record)
         share = shares_by_product.get(product.id, {}).get(share_label)
         if not share:
             share = ShareClass(
