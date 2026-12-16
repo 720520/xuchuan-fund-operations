@@ -34,7 +34,8 @@ test('future filter respects seven-day bounds and combines with type filters', (
 test('six sections retain all existing views for administrators', () => {
   const sections = availableSections({ read: true, admin: true, archive: true, member: true, investor_read: true });
   assert.equal(sections.length, 6);
-  assert.equal(sections.flatMap(s => s.views).length, 12);
+  assert.equal(sections.flatMap(s => s.views).length, 13);
+  assert.equal(sectionForView('weekly-reports').id, 'products');
   assert.equal(sectionForView('system-update').id, 'settings');
   assert.ok(sections.flatMap(s => s.views).some(v => v.id === 'system-update'));
   assert.equal(sectionForView('product-detail').id, 'products');

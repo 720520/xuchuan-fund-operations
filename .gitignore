@@ -20,3 +20,4 @@ __MACOSX/
 /backups/
 /docs/manual-assets.zip
 /docs/manual-assets/*.jpg
+frontend/public/fonts/

@@ -1,0 +1,19 @@
+{
+  "family": "Report Sans SC",
+  "format": "woff2",
+  "glyph_subset": false,
+  "files": {
+    "ReportSansSC-Regular.woff2": {
+      "sha256": "09004b1df35f876b2213a646a8c8525c349cbe885d594a5688dcfa9f07751acf",
+      "bytes": 11424076,
+      "source_sha256": "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a",
+      "source_face_index": 2
+    },
+    "ReportSansSC-Bold.woff2": {
+      "sha256": "aacebac4fc5793f48bca6f1baece353552a4e137f64b48b861b6dc03e0ea103b",
+      "bytes": 12117800,
+      "source_sha256": "faa5f3656a78b2e2d450d27fe8382c778bc2b6bb5ea29c986664a6a435056ceb",
+      "source_face_index": 2
+    }
+  }
+}

@@ -97,6 +97,9 @@ export type Product = {
   strategy: string;
   custodian_name: string | null;
   custodian_url: string | null;
+  established_on?: string | null;
+  filing_code?: string | null;
+  product_notes?: string | null;
   operations_revision: number;
   expected: boolean;
   frequency: "daily" | "weekly" | "off";
@@ -881,6 +884,8 @@ export const sourceLabel = (s: string) =>
   ({
     manual: "人工录入",
     upload: "手动上传",
+    manual_upload: "手动上传",
+    material_version: "资料换版",
     email: "托管邮件",
     consolidated: "资料补全",
     valuation_table: "估值表单位净值",

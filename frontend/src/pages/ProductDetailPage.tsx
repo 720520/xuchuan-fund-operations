@@ -12,6 +12,8 @@ import { PositionChangePanel } from "../components/position-change-panel";
 import { ProductInvestorPositions } from "../components/product-investor-positions";
 import { ProductOperationCard } from "../product-operation-card";
 import { ValuationPanel } from "../components/valuation-panel";
+import { ProductInformation } from "../components/product-information";
+import { ProductDocuments } from "../components/product-documents";
 
 function custodyAuditValue(audit: Audit, phase: "before" | "after", field: string): string {
   if (!audit.details || typeof audit.details !== "object") return "";
@@ -25,13 +27,13 @@ type Props = {
   product: Product; isAdmin: boolean; canArchive: boolean; canWrite: boolean; managerId: string; managerName: string; documents: Doc[]; revision: number;
   audits: Audit[]; onBack: () => void; onSaved: () => void;
   onNav: (product: Product, shareId?: string) => void;
-  onMaterials: (product: Product) => void;
+  onReviewMaterial: (document: Doc) => void;
   canReadInvestors: boolean; canDownload: boolean; onOpenMail: (id: string) => void;
   canManageBusiness: boolean; onAddShare: () => void; onSchedule: () => void;
   onLifecycle: () => void; onUpload: () => void; onBusiness: () => void;
 };
 
-export function ProductDetailPage({ canReadInvestors, canDownload, onOpenMail, product, isAdmin, canArchive, canWrite, managerId, managerName, documents, revision, audits, onBack, onSaved, onNav, onMaterials, canManageBusiness, onAddShare, onSchedule, onLifecycle, onUpload, onBusiness }: Props) {
+export function ProductDetailPage({ canReadInvestors, canDownload, onOpenMail, product, isAdmin, canArchive, canWrite, managerId, managerName, documents, revision, audits, onBack, onSaved, onNav, onReviewMaterial, canManageBusiness, onAddShare, onSchedule, onLifecycle, onUpload, onBusiness }: Props) {
   const [tab, setTab] = useState("basic");
   // Capture the version at edit time, so background polling cannot silently
   // replace the revision protecting an in-progress edit.
@@ -45,21 +47,22 @@ export function ProductDetailPage({ canReadInvestors, canDownload, onOpenMail, p
     <PageTitle eyebrow={product.code} title={product.name} text={`${product.strategy || "策略待补充"} · ${lifecycleLabel(product.lifecycle_status)} · ${managerName}`}>
       {url && <a className="custodian-primary-link" href={url} target="_blank" rel="noopener noreferrer">{product.custodian_name}<ArrowUpRight size={16} /></a>}
       {canManageBusiness && <Button onClick={onBusiness}>新建申赎</Button>}
-      {canWrite && canArchive && <Button variant="outline" onClick={onUpload}>上传资料</Button>}
+      {tab !== "basic" && tab !== "materials" && canWrite && canArchive && <Button variant="outline" onClick={onUpload}>上传资料</Button>}
     </PageTitle>
-    {tab !== "valuation" && <div className="product-detail-metrics">
+    {tab !== "valuation" && tab !== "basic" && tab !== "materials" && <div className="product-detail-metrics">
       <div><span>总份额单位净值</span><strong>{total ? number(total.unit_nav) : "待确认"}</strong><small>{total?.valuation_date || "尚无有效总口径"}{total?.reversal ? " · 反账后" : ""}</small></div>
       <div><span>产品总份额（份）</span><strong>{number(productTotalShares(product), 2)}</strong><TotalSharesSource basis={total?.total_shares_basis} canDownload={canDownload} /></div>
       <div><span>资产净值（{product.currency}）</span><strong>{number(total?.net_assets, 2)}</strong><small>与总份额同一估值日</small></div>
     </div>}
-    {tab !== "valuation" && total?.source === "valuation_table" && <p className="product-basis-note">单位净值来自已采用估值表。资产净值和持仓分析请在“估值明细”查看。</p>}
-    <div className="product-detail-tabs" aria-label="产品详情分区">{[["basic", "产品信息"], ["shares", "份额类别"], ["valuation", "估值明细"], ...(canReadInvestors ? [["investors", "投资者份额"]] : []), ["rules", "开放与提醒"], ["custody", "托管信息"]].map(([id, label]) => <button key={id} aria-pressed={tab === id} onClick={() => { setTab(id); setEditing(null); }}>{label}</button>)}</div>
+    {tab !== "valuation" && tab !== "basic" && tab !== "materials" && total?.source === "valuation_table" && <p className="product-basis-note">单位净值来自已采用估值表。资产净值和持仓分析请在“估值明细”查看。</p>}
+    <div className="product-detail-tabs" aria-label="产品详情分区">{[["basic", "产品信息"], ["shares", "份额类别"], ["valuation", "估值明细"], ["materials", "相关资料"], ...(canReadInvestors ? [["investors", "投资者份额"]] : []), ["rules", "开放与提醒"], ["custody", "托管信息"]].map(([id, label]) => <button key={id} aria-pressed={tab === id} onClick={() => { setTab(id); setEditing(null); }}>{label}</button>)}</div>
     {tab === "valuation" && <ValuationPanel key={product.id} productId={product.id} revision={revision} canWrite={canWrite} onOpenMail={onOpenMail} onSaved={onSaved} />}
-    {tab === "basic" && <section className="panel product-detail-info">
-      <dl><div><dt>产品代码</dt><dd>{product.code}</dd></div><div><dt>管理人</dt><dd>{managerName}</dd></div><div><dt>投资策略</dt><dd>{product.strategy || "待补充"}</dd></div><div><dt>币种</dt><dd>{product.currency}</dd></div><div><dt>份额类别</dt><dd>{product.shares.map(s => s.name).join(" / ") || "待建立"}</dd></div><div><dt>托管平台</dt><dd>{url ? <a href={url} target="_blank" rel="noopener noreferrer">{product.custodian_name} ↗</a> : product.custodian_name || "待配置"}</dd></div></dl>
-      {isAdmin && <div className="product-maintenance-actions"><Button variant="outline" onClick={onSchedule} disabled={closed}>应收设置</Button><Button variant="outline" onClick={onLifecycle}>变更状态</Button><Button variant="outline" onClick={() => { setTab("custody"); setEditing(product); }}>修改托管信息</Button></div>}
-      <div className="row-actions"><Button variant="outline" onClick={() => onNav(product, productTotal(product)?.id)}>查看净值历史</Button>{canArchive && <Button variant="outline" onClick={() => onMaterials(product)}>查看产品资料</Button>}</div>
-    </section>}
+    {tab === "basic" && <>
+      <ProductInformation product={product} managerName={managerName} isAdmin={isAdmin} revision={revision} audits={audits} onSaved={onSaved} onRules={() => setTab("rules")}>
+      <div className="product-information-actions"><Button variant="ghost" onClick={() => onNav(product, productTotal(product)?.id)}>查看净值历史</Button>{isAdmin && <details><summary>更多产品设置</summary><div className="product-maintenance-actions"><Button variant="outline" onClick={onSchedule} disabled={closed}>应收设置</Button><Button variant="outline" onClick={onLifecycle}>变更状态</Button><Button variant="outline" onClick={() => { setTab("custody"); setEditing(product); }}>修改托管信息</Button></div></details>}</div>
+      </ProductInformation>
+    </>}
+    {tab === "materials" && (canArchive ? <ProductDocuments key={product.id} productId={product.id} managerId={managerId} revision={revision} canWrite={canWrite} canDownload={canDownload} canReadInvestors={canReadInvestors} canManageInvestors={canManageBusiness} onUpload={onUpload} onReview={onReviewMaterial} /> : <section className="panel product-detail-info"><h2>相关资料</h2><p className="muted">当前账号没有资料查看权限。</p></section>)}
     {tab === "shares" && <section className="panel"><div className="panel-head"><h2>各类份额最新有效数据</h2>{canWrite && <Button variant="outline" onClick={onAddShare} disabled={closed}>增加份额</Button>}</div>{product.shares.length ? <Table><TableHeader><TableRow>{["份额类别", "单位净值", "份额数量（份）", "估值日期", "操作"].map(x => <TableHead key={x}>{x}</TableHead>)}</TableRow></TableHeader><TableBody>{product.shares.map(s => <TableRow key={s.id}><TableCell>{s.name}</TableCell><TableCell>{number(s.latest?.unit_nav)}</TableCell><TableCell>{number(s.latest?.total_shares, 2)}</TableCell><TableCell>{s.latest?.valuation_date || "—"}</TableCell><TableCell><Button variant="ghost" onClick={() => onNav(product, s.id)}>历史与来源</Button></TableCell></TableRow>)}</TableBody></Table> : <Empty title="尚未建立份额" text="可在本页增加份额后查看数据。" />}<p className="product-basis-note">总口径与 A/B 类分别记录；不同日期不混算，类别净值不取平均。</p></section>}
     {tab === "investors" && canReadInvestors && <><ProductInvestorPositions total={total} key={product.id} productId={product.id} revision={revision} canDownload={canDownload} onOpenMail={onOpenMail} /><PositionChangePanel managerId={managerId} productId={product.id} revision={revision} canWrite={canManageBusiness && canWrite} canDownload={canDownload} onOpenMail={onOpenMail} onSaved={onSaved} /></>}
     {tab === "rules" && <ProductOperationCard product={product} managerId={managerId} documents={documents} canWrite={canWrite} isAdmin={isAdmin} revision={revision} onSaved={onSaved} />}

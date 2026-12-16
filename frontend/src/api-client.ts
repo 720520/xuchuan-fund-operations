@@ -72,8 +72,8 @@ export const post = <T = unknown>(path: string, body?: unknown) =>
 export const put = <T = unknown>(path: string, body: unknown) =>
   api<T>(path, { method: "PUT", body: JSON.stringify(body) });
 
-export async function downloadFile(path: string, fallbackName: string) {
-  const response = await fetch("/api" + path, { credentials: "same-origin" });
+export async function downloadFile(path: string, fallbackName: string, options: RequestInit = {}) {
+  const response = await fetch("/api" + path, { credentials: "same-origin", ...options });
   if (!response.ok) {
     await readResponse(response, path);
   }

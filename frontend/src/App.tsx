@@ -21,6 +21,7 @@ import { ExceptionsPage } from "./pages/ExceptionsPage";
 import { AuditPage } from "./pages/AuditPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SystemUpdatePage } from "./pages/SystemUpdatePage";
+import { ReportCenter } from "./features/weekly-reports/ReportCenter";
 import { MailPage } from "./pages/MailPage";
 import { MailDetailView } from "./components/mail-detail-view";
 import { MailFollowup } from "./components/mail-followup";
@@ -398,6 +399,7 @@ function Workspace({
     }
   }
   function go(v: string) {
+    if (v !== view && !window.dispatchEvent(new Event("weekly-report-before-leave", { cancelable: true }))) return;
     setView(v);
     if (v !== "mail") setMailTarget(null);
     setMobile(false);
@@ -427,11 +429,6 @@ function Workspace({
     setSelectedProduct(product.id);
     setSelectedShare(shareId || "");
     go("nav");
-  }
-  function openProductMaterials(product: Product) {
-    setMaterialProduct(product.id);
-    setMaterialInvestor("");
-    go("upload");
   }
   const detailProduct = displayedProducts.find(product => product.id === detailProductId);
   const allSeries = history?.series || [];
@@ -481,7 +478,7 @@ function Workspace({
             <select
               aria-label="切换管理人"
               value={managerId}
-              onChange={(e) => setManagerId(e.target.value)}
+              onChange={(e) => { if (window.dispatchEvent(new Event("weekly-report-before-leave", { cancelable: true }))) setManagerId(e.target.value); }}
             >
               {me.managers.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -645,7 +642,7 @@ function Workspace({
                 onLifecycle={() => setModal({ kind: "lifecycle", product: detailProduct })}
                 onUpload={() => setModal({ kind: "upload", productId: detailProduct.id })}
                 onBusiness={() => setModal({ kind: "business-matter", productId: detailProduct.id })}
-                onNav={openProductNav} onMaterials={openProductMaterials}
+                onNav={openProductNav} onReviewMaterial={document => setModal({ kind: "material-review", document })}
               /> : <Empty title={productsState.loading ? "正在读取产品…" : "产品不在当前可查看范围"} text="请返回产品列表刷新查看。"><Button onClick={() => go("products")}>返回产品列表</Button></Empty>)}
               {view === "products" && (
                 <ProductsPage
@@ -801,6 +798,7 @@ function Workspace({
               {view === "audit" && (
                 <AuditPage records={auditState.data} error={auditState.error} />
               )}
+              {view === "weekly-reports" && perm?.read && <ReportCenter key={managerId} managerId={managerId} products={products} canWrite={!!perm?.write} canDownload={!!perm?.download} />}
               {view === "system-update" && perm?.admin && <SystemUpdatePage key={managerId} managerId={managerId} />}
               {view === "settings" && (
                 <SettingsPage

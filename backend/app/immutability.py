@@ -1,6 +1,10 @@
 from sqlalchemy import inspect, text
 
 TABLES = (
+    "weekly_report_template_versions",
+    "weekly_report_creations",
+    "weekly_report_versions",
+    "weekly_report_exports",
     "valuation_snapshots",
     "documents",
     "nav_records",
@@ -16,7 +20,7 @@ TABLES = (
 )
 
 
-def install_guards(connection):
+def install_guards(connection, tables=TABLES):
     """DB-level defence, not WORM storage or protection against DB superusers."""
     existing = set(inspect(connection).get_table_names())
     if connection.dialect.name == "postgresql":
@@ -25,7 +29,7 @@ def install_guards(connection):
                 "CREATE OR REPLACE FUNCTION reject_evidence_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'append-only evidence cannot be updated or deleted'; END; $$"
             )
         )
-        for table in TABLES:
+        for table in tables:
             if table not in existing:
                 continue
             connection.execute(
@@ -34,7 +38,7 @@ def install_guards(connection):
                 )
             )
     elif connection.dialect.name == "sqlite":
-        for table in TABLES:
+        for table in tables:
             if table not in existing:
                 continue
             for action in ("UPDATE", "DELETE"):

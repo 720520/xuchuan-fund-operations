@@ -2,7 +2,7 @@ type Permissions = Partial<Record<"read" | "admin" | "archive" | "member" | "inv
 
 export const workspaceSections = [
   { id: "work", label: "工作台", views: [{ id: "overview", label: "牌照总览" }, { id: "calendar", label: "运营日历" }, { id: "exceptions", label: "异常处理记录" }] },
-  { id: "products", label: "产品", views: [{ id: "products", label: "全部产品" }, { id: "nav", label: "净值与估值" }] },
+  { id: "products", label: "产品", views: [{ id: "products", label: "全部产品" }, { id: "nav", label: "净值与估值" }, { id: "weekly-reports", label: "报表中心" }] },
   { id: "mail", label: "邮件", views: [{ id: "mail", label: "邮件中心" }] },
   { id: "business", label: "业务", views: [{ id: "business", label: "申赎业务" }, { id: "opening", label: "开户资料包" }] },
   { id: "archive", label: "档案", views: [{ id: "upload", label: "文件档案" }] },
