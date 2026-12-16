@@ -9,6 +9,14 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 
 
+def insert_legacy_product(session, product_id, manager_id, code, name):
+    # Historical schemas must not be seeded through today's ORM columns.
+    session.execute(text("""INSERT INTO products
+        (id,manager_id,code,name,currency,strategy,expected,frequency,weekday,cutoff,created_at,operations_revision)
+        VALUES (:id,:manager,:code,:name,'CNY','',true,'daily',4,'15:00','2026-01-01',1)"""),
+        {"id": product_id, "manager": manager_id, "code": code, "name": name})
+
+
 def test_initial_migration_and_append_only_guards(tmp_path, monkeypatch):
     url = f"sqlite:///{tmp_path}/migration.db"
     monkeypatch.setenv("DATABASE_URL", url)
@@ -73,7 +81,11 @@ def test_initial_migration_and_append_only_guards(tmp_path, monkeypatch):
             .scalars()
             .all()
         )
-        assert len(triggers) == 24
+        assert len(triggers) == 32
+        assert {"weekly_report_template_versions_no_update", "weekly_report_template_versions_no_delete",
+                "weekly_report_creations_no_update", "weekly_report_creations_no_delete"} <= set(triggers)
+        assert {"weekly_report_versions_no_update", "weekly_report_versions_no_delete",
+                "weekly_report_exports_no_update", "weekly_report_exports_no_delete"} <= set(triggers)
         assert {"nav_sources_no_update", "nav_sources_no_delete"} <= set(triggers)
         assert {"opening_folder_exports_no_update", "opening_folder_exports_no_delete"} <= set(triggers)
     assert {
@@ -318,12 +330,13 @@ def test_simple_workflow_migration_preserves_business_history(tmp_path, monkeypa
         session.add_all([group, user]); session.flush()
         manager = Manager(group_id=group.id, name="迁移测试")
         session.add(manager); session.flush()
-        product = Product(manager_id=manager.id, code="KEEP", name="原有产品")
+        product_id = str(uuid4())
+        insert_legacy_product(session, product_id, manager.id, "KEEP", "原有产品")
         investor = Investor(manager_id=manager.id, display_name="虚构投资者", investor_type="individual", source="manual", status="confirmed", created_by=user.id)
-        session.add_all([product, investor]); session.flush()
+        session.add(investor); session.flush()
         table = Table("business_matters", MetaData(), autoload_with=session.connection())
         for status in ("draft", "completed", "withdrawn"):
-            session.execute(table.insert().values(id=status, manager_id=manager.id, product_id=product.id,
+            session.execute(table.insert().values(id=status, manager_id=manager.id, product_id=product_id,
                 investor_id=investor.id, business_type="redemption", status=status, confirmation_date="2026-10-01",
                 confirmed_amount="120.00", notes="原备注", exception_explanation="", operation_rule_note="旧规则",
                 created_by=user.id, updated_by=user.id, created_at="2026-10-01", updated_at="2026-10-01", revision=3))
@@ -363,7 +376,7 @@ def test_postgresql_0021_to_position_jobs_preserves_existing_facts(monkeypatch):
             db.add(Manager(id="m", group_id="g", name="old manager"))
             db.add(User(id="u", email="qa@invalid", name="qa", password_hash="not-a-login")); db.flush()
             db.add(Membership(user_id="u", manager_id="m", roles=["operator"]))
-            db.add(Product(id="p", manager_id="m", name="old product", code="OLD"))
+            insert_legacy_product(db, "p", "m", "OLD", "old product")
             db.add(Investor(id="i", manager_id="m", investor_type="individual", display_name="old investor", created_by="u")); db.flush()
             db.add(ShareClass(id="s", manager_id="m", product_id="p", name="总"))
             db.add(Document(id="doc", manager_id="m", filename="old.xlsx", sha256="a"*64, storage_key="untouched/original", size=20, media_type="application/octet-stream", source="email_attachment")); db.flush()
@@ -374,7 +387,7 @@ def test_postgresql_0021_to_position_jobs_preserves_existing_facts(monkeypatch):
         command.upgrade(config, "head")
         command.check(config)
         with engine.connect() as c:
-            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "0030"
+            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "0033"
             assert c.scalar(text("SELECT count(*) FROM position_import_jobs")) == 0
             for table, records in before.items():
                 assert list(c.execute(text(f"SELECT * FROM {table} ORDER BY id")).mappings()) == records

@@ -71,6 +71,7 @@ from .nav_export import build_nav_export
 from .valuations import register_valuation_routes
 from .holdings_overview import register_holdings_overview_routes
 from .product_routes import build_product, register_product_routes
+from .weekly_reports.routes import register_weekly_report_routes
 from .investor_shares import (
     calculate_current_position,
     create_share_review_task,
@@ -192,6 +193,9 @@ def create_app(settings=None):
             # page's image ban even when the mail viewer explicitly allows images.
             response.headers["X-Frame-Options"] = "SAMEORIGIN"
             response.headers["Referrer-Policy"] = "no-referrer"
+        elif request.url.path == "/weekly-report-preview.html":
+            response.headers["X-Frame-Options"] = "SAMEORIGIN"
+            response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'"
         elif request.url.path.startswith("/api/documents/") and request.url.path.endswith("/preview"):
             response.headers["X-Frame-Options"] = "SAMEORIGIN"
             response.headers["Content-Security-Policy"] = (
@@ -922,6 +926,7 @@ def create_app(settings=None):
             raise HTTPException(422, str(exc)) from exc
 
     register_auth_routes(app, db, user, settings, row)
+    register_weekly_report_routes(app, db, user, settings, product_query, get_product)
     from .system_updates import register_system_update_routes
     register_system_update_routes(app, db, user, settings)
 
@@ -1834,6 +1839,7 @@ def create_app(settings=None):
         investor_id: str = "",
         mail_item_id: str = "",
         file_kind: str = "all",
+        product_collection: str = "",
         category: str = "",
         material_type: str = "",
         verification_status: str = "",
@@ -1847,6 +1853,16 @@ def create_app(settings=None):
         permissions = require(session, actor, manager_id, "archive")
         if file_kind not in {"all", "files", "archives"}:
             raise HTTPException(422, "文件类型筛选无效")
+        if product_collection not in {"", "common", "all", "contracts", "accounts", "reports", "investor_shares"}:
+            raise HTTPException(422, "产品资料分类无效")
+        if product_collection and (not paginated or not product_id):
+            raise HTTPException(422, "产品资料查询必须指定产品并分页")
+        if product_collection:
+            scoped_product = get_product(session, actor, product_id)
+            if scoped_product.manager_id != manager_id:
+                raise HTTPException(404, "产品不属于当前管理人")
+            if product_collection == "investor_shares":
+                require(session, actor, manager_id, "investor_read")
         archive_condition = or_(*(
             func.lower(Document.filename).endswith(suffix)
             for suffix in (".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".tbz2", ".xz", ".txz", ".zst")
@@ -1918,10 +1934,17 @@ def create_app(settings=None):
                 Document.manager_id == manager_id,
                 ~func.lower(Document.filename).like("%.eml"),
             )
+            if product_collection:
+                from .product_materials import product_file_groups, share_source_ids
+                nav_files, share_files = product_file_groups(manager_id)
+                accessible = accessible.where(~nav_files)
+                if not permissions["investor_read"]:
+                    accessible = accessible.where(~share_files)
             if file_kind == "archives":
                 accessible = accessible.where(archive_condition)
             else:
-                accessible = accessible.where(~Document.id.in_(data_evidence_ids))
+                if not product_collection:
+                    accessible = accessible.where(~Document.id.in_(data_evidence_ids))
                 if file_kind == "files":
                     accessible = accessible.where(~archive_condition)
             if not permissions["investor_read"]:
@@ -1982,17 +2005,25 @@ def create_app(settings=None):
             elif status == "work":
                 filtered = filtered.where(or_(pending_condition, attention_condition))
             if product_id:
-                filtered = filtered.where(
-                    or_(
-                        Document.product_id == product_id,
-                        Document.id.in_(
-                            select(DocumentMaterialProduct.document_id).where(
-                                DocumentMaterialProduct.manager_id == manager_id,
-                                DocumentMaterialProduct.product_id == product_id,
-                            )
-                        ),
-                    )
+                legacy_product_condition = Document.product_id == product_id
+                if product_collection:
+                    # Once organized, current links take precedence over immutable
+                    # upload-time ownership; moving a file must remove it here.
+                    legacy_product_condition = legacy_product_condition & ~Document.id.in_(material_ids)
+                product_scope = or_(
+                    legacy_product_condition,
+                    Document.id.in_(
+                        select(DocumentMaterialProduct.document_id).where(
+                            DocumentMaterialProduct.manager_id == manager_id,
+                            DocumentMaterialProduct.product_id == product_id,
+                        )
+                    ),
                 )
+                if product_collection in {"all", "investor_shares"} and permissions["investor_read"]:
+                    # Show evidence of this product's imported shares without
+                    # assigning a multi-product statement to every product dossier.
+                    product_scope = or_(product_scope, Document.id.in_(share_source_ids(manager_id, product_id)))
+                filtered = filtered.where(product_scope)
             if investor_id:
                 filtered = filtered.where(
                     Document.id.in_(
@@ -2002,6 +2033,33 @@ def create_app(settings=None):
                         )
                     )
                 )
+            if product_collection == "investor_shares":
+                filtered = filtered.where(share_files)
+            elif product_collection and product_collection != "all":
+                collection_categories = {
+                    "common": ["contract", "filing", "custody_account"],
+                    "contracts": ["contract", "filing"],
+                    "accounts": ["custody_account"],
+                    "reports": ["periodic_report", "risk_compliance"],
+                }[product_collection]
+                filtered = filtered.where(Document.id.in_(
+                    select(DocumentMaterial.document_id).where(
+                        DocumentMaterial.manager_id == manager_id,
+                        DocumentMaterial.category.in_(collection_categories),
+                    )
+                ))
+                # Product-level shortcuts should not be flooded by investor files.
+                filtered = filtered.where(~Document.id.in_(investor_link_ids), ~share_files)
+                if product_collection == "common":
+                    latest_versions = select(
+                        MaterialVersion.logical_material_id,
+                        func.max(MaterialVersion.version_no).label("version_no"),
+                    ).group_by(MaterialVersion.logical_material_id).subquery()
+                    older_documents = select(MaterialVersion.document_id).join(
+                        latest_versions,
+                        MaterialVersion.logical_material_id == latest_versions.c.logical_material_id,
+                    ).where(MaterialVersion.version_no < latest_versions.c.version_no)
+                    filtered = filtered.where(~Document.id.in_(older_documents))
             if category == "pending":
                 filtered = filtered.where(pending_condition)
             elif category:

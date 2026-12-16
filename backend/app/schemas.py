@@ -56,6 +56,19 @@ class Schedule(Strict):
     cutoff: str = Field(default="15:00", pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 
 
+class ProductInformation(Strict):
+    revision: int = Field(ge=1)
+    established_on: date | None
+    filing_code: str | None = Field(max_length=80)
+    product_notes: str | None = Field(max_length=5000)
+    reason: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("filing_code", "product_notes", mode="before")
+    @classmethod
+    def empty_as_null(cls, value):
+        return value.strip() or None if isinstance(value, str) else value
+
+
 class ProductOperations(Strict):
     revision: int = Field(ge=1)
     custodian_name: str | None = Field(default=None, max_length=100)

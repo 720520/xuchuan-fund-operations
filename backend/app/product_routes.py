@@ -328,6 +328,32 @@ def register_product_routes(
         )
         return row(p)
 
+    @app.put("/api/products/{product_id}/information")
+    def update_information(
+        product_id: str,
+        data: S.ProductInformation,
+        actor=Depends(user),
+        session=Depends(db, scope="function"),
+    ):
+        product = session.get(Product, product_id)
+        if not product:
+            raise HTTPException(404, "产品不存在")
+        require(session, actor, product.manager_id, "admin")
+        values = data.model_dump(mode="json", exclude={"revision", "reason"})
+        before = {key: getattr(product, key) for key in values}
+        changed = session.execute(
+            update(Product).where(Product.id == product.id,
+                                  Product.operations_revision == data.revision)
+            .values(**values, operations_revision=data.revision + 1)
+            .execution_options(synchronize_session=False)
+        )
+        if changed.rowcount != 1:
+            raise HTTPException(409, "产品信息已被更新，请刷新后重新修改")
+        session.refresh(product)
+        audit(session, actor, product.manager_id, "product.information_updated",
+              product.id, {"before": before, "after": values, "reason": data.reason})
+        return row(product)
+
     @app.put("/api/products/{product_id}/operations")
     def update_operations(
         product_id: str,

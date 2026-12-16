@@ -3,6 +3,7 @@ from sqlalchemy import create_engine, pool
 from app.config import Settings
 from app.db import Base
 from app import models  # noqa: F401
+from app.weekly_reports import models as weekly_report_models  # noqa: F401
 
 url = Settings().database_url
 if context.is_offline_mode():

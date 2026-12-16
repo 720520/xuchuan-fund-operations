@@ -14,6 +14,7 @@ function pdfAssets() {
       for (const directory of ["cmaps", "standard_fonts"]) {
         cpSync(new URL(`./node_modules/pdfjs-dist/${directory}/`, import.meta.url), new URL(`${directory}/`, target), { recursive: true });
       }
+
     },
   };
 }
@@ -22,5 +23,8 @@ export default defineConfig({
   plugins: [react(), pdfAssets()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   server: { port: 5173, strictPort: true, proxy: { "/api": "http://127.0.0.1:8000" } },
-  build: { sourcemap: false },
+  build: { sourcemap: false, rollupOptions: { input: {
+    app: fileURLToPath(new URL("./index.html", import.meta.url)),
+    report: fileURLToPath(new URL("./weekly-report-preview.html", import.meta.url)),
+  } } },
 });
