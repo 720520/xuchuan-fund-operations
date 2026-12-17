@@ -12,8 +12,18 @@ export type CanvasLayout = { version: 1; width: 1280; height: 1810; background: 
 export function canvasContentHeight(layout: CanvasLayout): number {
   return layout.height - (layout.show_source_footer !== false ? 110 : 0);
 }
+export function createReportId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  // Intranet HTTP pages can use getRandomValues even when randomUUID is unavailable.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
 export function makeNode(kind: NodeKind, patch: Partial<CanvasNode> = {}): CanvasNode {
-  return { id: crypto.randomUUID(), kind, x: 80, y: 320, width: kind === 'chart' ? 1000 : 360, height: kind === 'chart' ? 460 : 110,
+  return { id: patch.id ?? createReportId(), kind, x: 80, y: 320, width: kind === 'chart' ? 1000 : 360, height: kind === 'chart' ? 460 : 110,
     text: kind === 'text' ? '双击编辑文字' : kind === 'chart' ? '累计净值' : '', binding: 'unit_nav', src: '', font_size: 24,
     show_label: true, bold: false, align: 'left', color: '#263344', fill: kind === 'shape' ? '#3f70ba' : '#ffffff', transparent: kind !== 'shape',
     border_color: '#dce3ec', border_width: 0, radius: 0, locked: false, ...patch };

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PreviewSnapshot } from './types';
 import { CanvasDocument } from './CanvasDocument';
-import { bindings, canvasContentHeight, fitNode, makeNode, type CanvasLayout, type CanvasNode, type NodeKind } from './canvas-model';
+import { createReportId, bindings, canvasContentHeight, fitNode, makeNode, type CanvasLayout, type CanvasNode, type NodeKind } from './canvas-model';
 import './canvas-editor.css';
 import { ensureReportFonts } from './report-fonts';
 const names = { text: '文字', shape: '形状', image: '图片', metric: '数据卡片', chart: '净值图' };
@@ -145,7 +145,7 @@ export function CanvasEditor({ layout, report, editable, onChange }: { layout: C
         {['text', 'metric', 'chart'].includes(node.kind) && <>{numberField('字号', 'font_size', 12, 96)}<label>字重<select aria-label="字重" value={node.bold ? 'bold' : 'normal'} onChange={e => update({ bold: e.target.value === 'bold' })}><option value="normal">常规</option><option value="bold">加粗</option></select></label><label>对齐<select aria-label="文字对齐" value={node.align} onChange={e => update({ align: e.target.value as CanvasNode['align'] })}><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></label><label>{node.kind === 'chart' ? '标题 / 曲线颜色' : '文字颜色'}<input aria-label="元素颜色" type="color" value={node.color} onChange={e => update({ color: e.target.value })} /></label></>}
         <label className="wc-checkbox"><input type="checkbox" checked={node.transparent} onChange={e => update({ transparent: e.target.checked })} />透明背景</label><label>填充颜色<input aria-label="填充颜色" type="color" value={node.fill} onChange={e => update({ fill: e.target.value, transparent: false })} /></label>
         <div className="wc-grid">{numberField('边框宽度', 'border_width', 0, 12)}{numberField('圆角', 'radius', 0, 640)}</div><label>边框颜色<input type="color" value={node.border_color} onChange={e => update({ border_color: e.target.value })} /></label>
-        <div className="wc-buttons"><button onClick={() => layer(1)}>上移一层</button><button onClick={() => layer(-1)}>下移一层</button><button onClick={() => add(node.kind, { ...fitNode(node, { x: node.x + 20, y: node.y + 20 }, contentHeight), id: crypto.randomUUID() })}>复制元素</button><button onClick={remove}>删除元素</button></div>
+        <div className="wc-buttons"><button onClick={() => layer(1)}>上移一层</button><button onClick={() => layer(-1)}>下移一层</button><button onClick={() => add(node.kind, { ...fitNode(node, { x: node.x + 20, y: node.y + 20 }, contentHeight), id: createReportId() })}>复制元素</button><button onClick={remove}>删除元素</button></div>
       </fieldset></>}
       <h3>图层 · {layout.nodes.length}/60</h3><div className="wc-layers">{[...layout.nodes].reverse().map(n => <button key={n.id} className={n.id === selected ? 'active' : ''} onClick={() => { setEditing(null); setSelected(n.id); }}>{n.locked ? '🔒 ' : ''}{names[n.kind]} · {n.text.slice(0, 20) || (n.kind === 'metric' ? bindings[n.binding] : n.id.slice(0, 8))}</button>)}</div>
     </aside></div>

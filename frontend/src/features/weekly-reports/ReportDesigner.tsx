@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, post, put, downloadFile, useResource, type Product } from '../../api';
 import { Button } from '../../components/ui/button';
 import { CanvasEditor } from './CanvasEditor';
-import type { CanvasLayout } from './canvas-model';
+import { createReportId, type CanvasLayout } from './canvas-model';
 import type { PreviewSnapshot, ReportDraft, ReportExport } from './types';
 import { blankCanvas, systemCanvas, placeholderSnapshot, type SavedTemplate } from './designer-model';
 import { checkLayout } from './check-layout';
@@ -70,7 +70,7 @@ export function ReportDesigner({ managerId, products, canDownload, seed, onBack,
   async function inspectBatch() {
     if (batch?.items.some(i => i.draft) && !window.confirm('当前生成结果已保存在草稿列表。开始检查新批次吗？')) return;
     await run('正在检查所选产品', async () => {
-      const next: Batch = { canvas: structuredClone(canvas), date, signature, items: targets.filter(t => selected.includes(t.share_id)).map(t => ({ ...t, request_id: crypto.randomUUID() })) };
+      const next: Batch = { canvas: structuredClone(canvas), date, signature, items: targets.filter(t => selected.includes(t.share_id)).map(t => ({ ...t, request_id: createReportId() })) };
       setBatch({ ...next, items: [...next.items] });
       for (let index = 0; index < next.items.length; index++) {
         const item = next.items[index]; setBusy(`正在检查 ${index + 1}/${next.items.length}`);
