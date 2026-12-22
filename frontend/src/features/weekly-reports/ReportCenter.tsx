@@ -7,6 +7,9 @@ import "./editor.css";
 import { CanvasEditor } from "./CanvasEditor";
 import { initialCanvas, type CanvasLayout } from "./canvas-model";
 import { ReportDesigner } from "./ReportDesigner";
+import { PublicationDesk } from "./PublicationDesk";
+import { MetricWorkbench } from "./MetricWorkbench";
+import type { MetricDefinition, MetricScope } from "./metric-types";
 import { blankCanvas, systemCanvas } from "./designer-model";
 
 function ReportPreview({ snapshot }: { snapshot: PreviewSnapshot }) {
@@ -30,9 +33,13 @@ function ReportPreview({ snapshot }: { snapshot: PreviewSnapshot }) {
 }
 
 export function ReportCenter({ managerId, products, canWrite, canDownload }: { managerId: string; products: Product[]; canWrite: boolean; canDownload: boolean }) {
+  const [studio,setStudio] = useState(true);
+  const [metricScope, setMetricScope] = useState<MetricScope | null>(null);
+  const [metricRevision, setMetricRevision] = useState(0);
+  const catalog = useResource<{ items: MetricDefinition[] }>(studio ? null : `/managers/${managerId}/report-metric-definitions`, metricRevision);
   const [designSeed, setDesignSeed] = useState<CanvasLayout | null>(null);
   const [revision, setRevision] = useState(0), [offset, setOffset] = useState(0);
-  const list = useResource<ReportList>(`/managers/${managerId}/weekly-reports?limit=20&offset=${offset}`, revision);
+  const list = useResource<ReportList>(studio || designSeed ? null : `/managers/${managerId}/weekly-reports?limit=20&offset=${offset}`, revision);
   const [productId, setProductId] = useState(""), [shareId, setShareId] = useState("");
   const [date, setDate] = useState(() => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date()));
   const [template, setTemplate] = useState<"standard" | "monthly">("standard");
@@ -50,6 +57,15 @@ export function ReportCenter({ managerId, products, canWrite, canDownload }: { m
     window.addEventListener("beforeunload", beforeUnload); window.addEventListener("weekly-report-before-leave", leave);
     return () => { window.removeEventListener("beforeunload", beforeUnload); window.removeEventListener("weekly-report-before-leave", leave); };
   }, [dirty]);
+  useEffect(() => {
+    if (!draft) return;
+    let active = true;
+    api<ReportDraft>(`/weekly-reports/${draft.id}?revision=${draft.revision}`).then(next => {
+      if (active) setDraft(previous => previous && { ...previous, source_changed: next.source_changed, latest_revision: next.latest_revision });
+    }).catch(e => { if (active) setError(e.message); });
+    return () => { active = false; };
+  }, [metricRevision, draft?.id, draft?.revision]);
+  function inspectMetric(key?: string) { setMetricScope({ product_id: draft?.product_id || productId, share_id: draft?.share_id || shareId, report_date: draft?.report_date || date, key }); }
   function mayLeave() { return !dirty || window.confirm("周报有未保存的修改，确定放弃并切换吗？"); }
   async function run(label: string, fn: () => Promise<void>) {
     setBusy(label); setError(""); setMessage("");
@@ -84,9 +100,18 @@ export function ReportCenter({ managerId, products, canWrite, canDownload }: { m
     setDraft(null); setContent(null); setDesignSeed(structuredClone(seed)); setError(''); setMessage('');
   }
   return <div className="wr-center">
-    <PageTitle title="报表中心" eyebrow="PRODUCT REPORTS" text="从空白画布或模板开始，设计完成后选择产品，批量生成周报。" />
-    <div className="wr-notice">净值引用所选份额的已存档记录；收益、基准及编辑文案待核定。当前输出为内部草稿。</div>
-    {designSeed ? <ReportDesigner managerId={managerId} products={products} canDownload={canDownload} seed={designSeed} onBack={() => setDesignSeed(null)} onCreated={() => setRevision(r => r + 1)} onOpen={next => { setDesignSeed(null); void run("正在打开", async () => accept(next)); }} /> : <>
+    <PageTitle title="报表中心" eyebrow="PRODUCT REPORTS" text="按份额核对净值和业绩，制作产品报告与公司汇总。" />
+    {studio && <PublicationDesk managerId={managerId} products={products} canWrite={canWrite} canDownload={canDownload}
+      Preview={ReportPreview} openLegacy={()=>setStudio(false)} inspectMetric={setMetricScope} metricRevision={metricRevision} changed={()=>setMetricRevision(v=>v+1)}/>}
+    {!studio && <button className="pd-back" onClick={()=>{
+      if (!window.dispatchEvent(new Event("weekly-report-before-leave",{cancelable:true}))) return;
+      setDesignSeed(null);setDraft(null);setContent(null);setStudio(true);
+    }}>← 返回报表工作台</button>}
+    {!studio && <div className="wr-notice">自由画布与旧版草稿保留历史快照。已配置的收益口径随来源更新，导出仅供内部核对。</div>}
+    {!studio && !designSeed && <div className="wr-actions"><Button variant="outline" disabled={!!busy} onClick={() => inspectMetric()}>指标管理 / 数据核对</Button></div>}
+    {catalog.error && <ErrorNote error={catalog.error} />}
+    {metricScope && <MetricWorkbench managerId={managerId} products={products} scope={metricScope} canWrite={canWrite} canDownload={canDownload} onClose={() => setMetricScope(null)} onChanged={() => setMetricRevision(r => r + 1)} />}
+    {!studio && (designSeed ? <ReportDesigner metricDefinitions={catalog.data?.items || []} metricsRevision={metricRevision} onManageMetrics={setMetricScope} managerId={managerId} products={products} canDownload={canDownload} seed={designSeed} onBack={() => setDesignSeed(null)} onCreated={() => setRevision(r => r + 1)} onOpen={next => { setDesignSeed(null); void run("正在打开", async () => accept(next)); }} /> : <>
     {canWrite && <div className="wr-start"><div><h2>新建报表</h2><p>先设计版式，也可以加载模板修改；产品稍后再选。</p></div><Button onClick={() => beginDesign(blankCanvas())}>新建空白画布</Button><Button variant="outline" onClick={() => beginDesign(systemCanvas('standard'))}>使用模板</Button></div>}
     {canWrite && <details className="wr-legacy"><summary>按产品快速新建（原入口）</summary><form className="wr-create" onSubmit={event => { event.preventDefault(); if (mayLeave()) void run("正在新建", async () => accept(await post(`/managers/${managerId}/weekly-reports`, { product_id: productId, share_id: shareId, report_date: date, template }))); }}>
       <label>产品<select aria-label="周报产品" required value={productId} disabled={!!busy} onChange={e => { setProductId(e.target.value); setShareId(""); }}><option value="">选择产品</option>{products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
@@ -111,10 +136,10 @@ export function ReportCenter({ managerId, products, canWrite, canDownload }: { m
           {canDownload && (["png", "jpg", "pdf"] as const).map(kind => <Button key={kind} variant="outline" disabled={!!busy} onClick={() => void exportFile(kind)}>导出 {kind.toUpperCase()}</Button>)}
           {busy && <span role="status">{busy}…</span>}
         </div>
-        {draft.source_changed && <div className="wr-notice">净值来源已发生变化，当前预览仍为保存时版本。{canWrite && !historic && <button disabled={!!busy || dirty} onClick={() => void run("正在更新数据", async () => accept(await post(`/weekly-reports/${draft.id}/refresh`, { revision: draft.revision })))}>更新来源并保存新版本</button>}{dirty && " 请先保存文案。"}</div>}
-        <details className="wr-data-status"><summary>数据状态 · {draft.snapshot.warnings?.length || 0}项待核对 · {draft.snapshot.provenance.source_count}条来源记录</summary>{draft.snapshot.warnings?.map(w => <p key={w}>{w}</p>)}<p>份额：{draft.snapshot.product.share_label}；净值截至：{draft.snapshot.nav_date || "暂无"}。请到“净值与估值”修正来源后更新草稿。</p></details>
+        {draft.source_changed && <div className="wr-notice">指标来源或核对状态已变化，当前预览仍为保存时版本。{canWrite && !historic && <button disabled={!!busy || dirty} onClick={() => void run("正在更新数据", async () => accept(await post(`/weekly-reports/${draft.id}/refresh`, { revision: draft.revision })))}>更新来源并保存新版本</button>}{dirty && " 请先保存文案。"}</div>}
+        <details className="wr-data-status"><summary>数据状态 · {draft.snapshot.warnings?.length || 0}项待核对 · {draft.snapshot.provenance.source_count}条来源记录</summary>{draft.snapshot.warnings?.map(w => <p key={w}>{w}</p>)}<p>份额：{draft.snapshot.product.share_label}；净值截至：{draft.snapshot.nav_date || "暂无"}。可在“指标管理 / 数据核对”查看依据并核对；原始净值请到“净值与估值”修正。</p></details>
         <div className="wc-mode"><button className={content.layout_mode !== "canvas" ? "active" : ""} disabled={!editable} onClick={() => change({ layout_mode: "template" })}>模板排版</button><button className={content.layout_mode === "canvas" ? "active" : ""} disabled={!editable} onClick={() => change({ layout_mode: "canvas", canvas: content.canvas || initialCanvas(content) })}>自由画布</button><span>两种布局独立保存，导出当前模式。</span></div>
-        {content.layout_mode === "canvas" && content.canvas ? <CanvasEditor key={draft.id + ":" + draft.revision} layout={content.canvas} report={preview} editable={editable} onChange={canvas => change({ canvas })} /> : <div className="wr-editor-layout"><fieldset disabled={!editable} className="wr-fields">
+        {content.layout_mode === "canvas" && content.canvas ? <CanvasEditor key={draft.id + ":" + draft.revision} layout={content.canvas} report={preview} editable={editable} metricDefinitions={catalog.data?.items || []} onInspectMetric={inspectMetric} onChange={canvas => change({ canvas })} /> : <div className="wr-editor-layout"><fieldset disabled={!editable} className="wr-fields">
           <label>报告标题<input aria-label="报告标题" maxLength={200} value={content.title} onChange={e => change({ title: e.target.value })} /></label>
           <label>报告版式<select value={content.template} onChange={e => change({ template: e.target.value as typeof template })}><option value="standard">标准版</option><option value="monthly">月度版</option></select></label>
           <label>策略介绍<textarea aria-label="策略介绍" rows={7} maxLength={8000} value={content.strategy_text} onChange={e => change({ strategy_text: e.target.value })} /></label>
@@ -124,6 +149,6 @@ export function ReportCenter({ managerId, products, canWrite, canDownload }: { m
         </fieldset><div className="wr-preview"><div className="wr-preview-heading"><strong>实时预览</strong><span>图片按此版式导出 · PDF使用A4分页</span></div><ReportPreview snapshot={preview} /></div></div>}
       </div> : <div className="wr-empty"><h2>从一份周报开始</h2><p>从空白画布或模板开始，编辑后选择产品与份额，再生成周报。</p><p>保存后可重新打开；每次保存都保留一个历史版本。</p></div>}
     </div>
-    </>}
+    </>)}
   </div>;
 }

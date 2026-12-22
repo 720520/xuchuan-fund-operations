@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, HTTPException, Query
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import func, or_, select
 
 from . import schemas as S
 from .db import now
@@ -164,14 +164,27 @@ def _exception_result(value, *, include_source=False):
     return result
 
 
-def _work_item_result(session, value):
-    product = session.get(Product, value.product_id) if value.product_id else None
-    rule = session.get(ProductOperationRuleVersion, value.rule_version_id) if value.rule_version_id else None
+def visible_work_items(manager_id, actor, permissions):
+    conditions = [OperationWorkItem.manager_id == manager_id]
+    if not permissions["all_products"]:
+        conditions.append(OperationWorkItem.product_id.in_(
+            select(ProductGrant.product_id).where(ProductGrant.user_id == actor.id)
+        ))
+    return conditions
+
+
+def _work_item_query():
+    return (select(OperationWorkItem, Product.name, Product.code, ProductOperationRuleVersion.version_no)
+            .outerjoin(Product, Product.id == OperationWorkItem.product_id)
+            .outerjoin(ProductOperationRuleVersion,
+                       ProductOperationRuleVersion.id == OperationWorkItem.rule_version_id))
+
+
+def _work_item_result(value, product_name, product_code, version_no):
     return {
         **{column.name: getattr(value, column.name) for column in value.__table__.columns},
-        "product_name": product.name if product else None,
-        "product_code": product.code if product else None,
-        "rule_version_no": rule.version_no if rule else None,
+        "product_name": product_name, "product_code": product_code,
+        "rule_version_no": version_no,
     }
 
 
@@ -671,6 +684,7 @@ def register_operation_rule_routes(app, db, user, get_document):
     def list_operation_items(
         manager_id: str,
         month: str | None = None,
+        business_date: date | None = None,
         include_completed: bool = False,
         limit: int = Query(default=200, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
@@ -680,7 +694,9 @@ def register_operation_rule_routes(app, db, user, get_document):
         permissions = rights(session, actor, manager_id)
         if not permissions["read"]:
             raise HTTPException(403, "没有该牌照的查看权限")
-        statement = select(OperationWorkItem).where(OperationWorkItem.manager_id == manager_id)
+        statement = _work_item_query().where(*visible_work_items(manager_id, actor, permissions))
+        if business_date:
+            statement = statement.where(OperationWorkItem.business_date == business_date.isoformat())
         if month:
             try:
                 start = date.fromisoformat(month + "-01")
@@ -693,19 +709,11 @@ def register_operation_rule_routes(app, db, user, get_document):
             )
         if not include_completed:
             statement = statement.where(OperationWorkItem.status.in_(["open", "waiting"]))
-        records = list(session.scalars(
+        records = session.execute(
             statement.order_by(OperationWorkItem.due_at, OperationWorkItem.id)
             .offset(offset).limit(limit)
-        ))
-        result = []
-        for item in records:
-            try:
-                if item.product_id:
-                    require(session, actor, manager_id, "read", item.product_id)
-            except HTTPException:
-                continue
-            result.append(_work_item_result(session, item))
-        return result
+        )
+        return [_work_item_result(*record) for record in records]
 
     @app.put("/api/operation-work-items/{item_id}")
     def update_operation_item(item_id: str, data: S.OperationWorkItemUpdate, actor=Depends(user), session=Depends(db, scope="function")):
@@ -728,12 +736,17 @@ def register_operation_rule_routes(app, db, user, get_document):
             "from": previous, "to": data.status, "waiting_on": data.waiting_on,
             "reason": data.reason, "revision": item.revision,
         })
-        return _work_item_result(session, item)
+        session.flush()
+        return _work_item_result(*session.execute(
+            _work_item_query().where(OperationWorkItem.id == item.id)
+        ).one())
 
     @app.get("/api/managers/{manager_id}/operations-workbench")
     def operations_workbench(
         manager_id: str,
         limit_per_group: int = Query(default=20, ge=1, le=100),
+        group: str | None = Query(None, pattern="^(today|next_7_days|waiting_external|missing_materials|overdue|pending_mail)$"),
+        offset: int = Query(default=0, ge=0),
         actor=Depends(user),
         session=Depends(db, scope="function"),
     ):
@@ -747,13 +760,7 @@ def register_operation_rule_routes(app, db, user, get_document):
             "overdue", "pending_mail", "batchable",
         )}
         counts = {key: 0 for key in groups}
-        work_base = [OperationWorkItem.manager_id == manager_id]
-        if not permissions["all_products"]:
-            granted_ids = list(session.scalars(select(ProductGrant.product_id).where(
-                ProductGrant.user_id == actor.id
-            )))
-            work_base.append(OperationWorkItem.product_id.in_(granted_ids))
-
+        work_base = visible_work_items(manager_id, actor, permissions)
         work_conditions = {
             "waiting_external": [OperationWorkItem.status == "waiting"],
             "overdue": [
@@ -771,21 +778,24 @@ def register_operation_rule_routes(app, db, user, get_document):
             ],
         }
         for key, conditions in work_conditions.items():
+            if group and key != group:
+                continue
             filters = [*work_base, *conditions]
             counts[key] = session.scalar(
                 select(func.count()).select_from(OperationWorkItem).where(*filters)
             ) or 0
-            records = session.scalars(
-                select(OperationWorkItem).where(*filters)
+            if counts[key] <= offset:
+                continue
+            records = session.execute(
+                _work_item_query().where(*filters)
                 .order_by(OperationWorkItem.business_date, OperationWorkItem.due_at, OperationWorkItem.id)
-                .limit(limit_per_group)
+                .offset(offset).limit(limit_per_group)
             )
             groups[key] = [
-                {"source": "work_item", **_work_item_result(session, item)}
-                for item in records
+                {"source": "work_item", **_work_item_result(*record)} for record in records
             ]
 
-        if permissions["archive"]:
+        if permissions["archive"] and group in (None, "pending_mail"):
             mail_filters = [
                 MailItem.manager_id == manager_id,
                 MailItem.status != "completed",
@@ -794,7 +804,7 @@ def register_operation_rule_routes(app, db, user, get_document):
             mail_count = select(func.count()).select_from(MailAction).join(
                 MailItem, MailItem.id == MailAction.mail_item_id
             ).where(*mail_filters)
-            mail_query = select(MailAction).join(
+            mail_query = select(MailAction, MailItem.title).join(
                 MailItem, MailItem.id == MailAction.mail_item_id
             ).where(*mail_filters)
             if not permissions["investor_read"]:
@@ -805,16 +815,15 @@ def register_operation_rule_routes(app, db, user, get_document):
                 mail_count = mail_count.where(visible_mail)
                 mail_query = mail_query.where(visible_mail)
             counts["pending_mail"] = session.scalar(mail_count) or 0
-            pending_actions = session.scalars(
+            pending_actions = session.execute(
                 mail_query.order_by(MailAction.created_at, MailAction.id)
-                .limit(limit_per_group)
+                .offset(offset).limit(limit_per_group)
             )
-            for action in pending_actions:
-                mail = session.get(MailItem, action.mail_item_id)
+            for action, title in pending_actions:
                 groups["pending_mail"].append({
                     "id": action.id, "source": "mail", "target_type": "mail",
-                    "target_id": mail.id, "title": action.suggested_action or mail.title,
-                    "subtitle": mail.title, "status": action.status,
+                    "target_id": action.mail_item_id, "title": action.suggested_action or title,
+                    "subtitle": title, "status": action.status,
                 })
             visible_pending_count = counts["pending_mail"]
             if visible_pending_count >= 2:
@@ -826,37 +835,33 @@ def register_operation_rule_routes(app, db, user, get_document):
 
                 counts["batchable"] = 1
 
-            missing_exists = exists(select(AccountOpeningBatchItem.id).where(
-                AccountOpeningBatchItem.batch_id == AccountOpeningBatch.id,
-                AccountOpeningBatchItem.quality_status.in_(["missing", "expired"]),
-            ))
-            batch_filters = [
-                AccountOpeningBatch.manager_id == manager_id,
-                AccountOpeningBatch.status.in_(["draft", "supplement_required"]),
-                missing_exists,
-            ]
-            batches = []
-            if permissions["investor_read"]:
-                counts["missing_materials"] = session.scalar(
-                    select(func.count()).select_from(AccountOpeningBatch).where(*batch_filters)
-                ) or 0
-                batches = session.scalars(
-                    select(AccountOpeningBatch).where(*batch_filters)
-                    .order_by(AccountOpeningBatch.updated_at, AccountOpeningBatch.id)
-                    .limit(limit_per_group)
-                )
-            for batch in batches:
-                missing_count = session.scalar(select(func.count()).select_from(AccountOpeningBatchItem).where(
-                    AccountOpeningBatchItem.batch_id == batch.id,
-                    AccountOpeningBatchItem.quality_status.in_(["missing", "expired"]),
-                )) or 0
-                product = session.get(Product, batch.product_id)
-                groups["missing_materials"].append({
-                    "id": batch.id, "source": "opening_batch", "target_type": "opening_batch",
-                    "target_id": batch.id, "title": f"{product.name if product else '开户批次'}缺少 {missing_count} 项资料",
-                    "subtitle": "包含缺失或过期资料", "status": batch.status,
-                })
-        truncated = {key: counts[key] > len(groups[key]) for key in groups}
+        if permissions["archive"] and permissions["investor_read"] and group in (None, "missing_materials"):
+            batch = AccountOpeningBatch
+            child = AccountOpeningBatchItem
+            missing = (select(child.batch_id, func.count().label("missing_count"))
+                       .where(child.manager_id == manager_id, child.quality_status.in_(["missing", "expired"]))
+                       .group_by(child.batch_id).subquery())
+            batches = (select(batch.id, batch.status, Product.name, missing.c.missing_count)
+                       .join(missing, missing.c.batch_id == batch.id)
+                       .join(Product, Product.id == batch.product_id)
+                       .where(batch.manager_id == manager_id,
+                              batch.status.in_(["draft", "supplement_required"])))
+            if not permissions["all_products"]:
+                batches = batches.where(batch.product_id.in_(
+                    select(ProductGrant.product_id).where(ProductGrant.user_id == actor.id)))
+            counts["missing_materials"] = session.scalar(
+                select(func.count()).select_from(batches.subquery())
+            ) or 0
+            if counts["missing_materials"] > offset:
+                for batch_id, status, name, missing_count in session.execute(
+                    batches.order_by(batch.updated_at, batch.id).offset(offset).limit(limit_per_group)
+                ):
+                    groups["missing_materials"].append({
+                        "id": batch_id, "source": "opening_batch", "target_type": "opening_batch",
+                        "target_id": batch_id, "title": f"{name}缺少 {missing_count} 项资料",
+                        "subtitle": "包含缺失或过期资料", "status": status,
+                    })
+        truncated = {key: counts[key] > offset + len(groups[key]) for key in groups}
         return {
             "as_of": today.isoformat(),
             "limit_per_group": limit_per_group,

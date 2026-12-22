@@ -928,6 +928,7 @@ class OpeningFolderExportCreate(Strict):
 
 
 class BusinessWorkStatusUpdate(Strict):
+    exception_explanation: str | None = Field(default=None, min_length=1, max_length=4000)
     revision: int = Field(ge=1)
     work_status: Literal["pending", "completed", "cancelled"]
     reason: str = Field(default="", max_length=2000)

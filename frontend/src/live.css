@@ -1034,7 +1034,7 @@ button:disabled {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 7px;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .nav-export-selection-head .row-actions {

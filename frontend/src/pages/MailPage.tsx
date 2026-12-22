@@ -4,7 +4,7 @@ import { Upload } from "lucide-react";
 import { type MailItem, type Mailbox } from "../api";
 import { MailWorkspace } from "../mail-workspace";
 import { MailRoutingPanel } from "../components/mail-routing-panel";
-import { ErrorNote, PageTitle } from "../components/workspace-primitives";
+import { PageTitle } from "../components/workspace-primitives";
 import { Button } from "../components/ui/button";
 import { MailIntakePanel } from "../components/mail-intake-panel";
 
@@ -13,7 +13,6 @@ type MailPageProps = {
   base: string;
   mailboxes: Mailbox[];
   mailboxesError?: string;
-  documentsError?: string;
   revision: number;
   canWrite: boolean;
   canManageShares: boolean;
@@ -37,7 +36,6 @@ export function MailPage({
   base,
   mailboxes,
   mailboxesError,
-  documentsError,
   revision,
   canWrite,
   canManageShares,
@@ -69,7 +67,6 @@ export function MailPage({
           </Button>
         )}
       </PageTitle>
-      <ErrorNote error={documentsError} />
       {canReviewIntake && <MailIntakePanel key={managerId} managerId={managerId} revision={revision}
         canWrite={canWrite && canManageShares} onChanged={onChanged} onOpenProduct={onOpenProduct}
         onOpenResults={onOpenResults} onOpenExceptions={onOpenExceptions} />}

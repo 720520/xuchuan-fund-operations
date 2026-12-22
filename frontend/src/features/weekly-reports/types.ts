@@ -1,6 +1,10 @@
 // Frozen server observations and separately editable prose.
-export type DisplayValue = { raw: string | null; display: string; status: "demo" | "unavailable" | "observed"; reason?: string | null };
+import type { MetricDetails } from "./metric-types";
+export type DisplayValue = MetricDetails & { raw: string | null; display: string; status: "demo" | "unavailable" | "observed" | "verified"; reason?: string | null };
 export type PreviewSnapshot = {
+  publication?: import("./publication-model").Edition;
+  benchmark_name?: string;
+  method?: {frequency:string;basis:string};
   schema_version: "weekly-preview/1" | "weekly-draft/1";
   data_status: "layout_demo" | "unverified_draft";
   template: "standard" | "monthly";

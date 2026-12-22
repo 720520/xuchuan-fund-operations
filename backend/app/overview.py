@@ -45,6 +45,7 @@ def get_nav_progress(db, manager_id, valuation_date, product_ids, permissions):
     received_shares = set(
         db.scalars(
             select(NavRecord.share_id).where(
+                NavRecord.manager_id == manager_id,
                 NavRecord.share_id.in_(expected_shares),
                 NavRecord.valuation_date == valuation_date.isoformat(),
             )

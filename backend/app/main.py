@@ -1,5 +1,6 @@
 import os
 import re
+from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from email import policy
@@ -54,6 +55,7 @@ from .material_versions import (
     apply_version_state,
     ensure_foundation,
     foundation_for_document,
+    foundations_for_documents,
     register_material_version_routes,
     replace_scopes,
     synchronize_legacy_material_links,
@@ -66,7 +68,7 @@ from .account_opening import register_account_opening_routes
 from .position_imports import register_position_import_routes, lock_position_manager
 from .position_changes import register_position_change_routes
 from .opening_folders import register_opening_folder_routes
-from .operation_rules import register_operation_rule_routes
+from .operation_rules import register_operation_rule_routes, visible_work_items
 from .nav_export import build_nav_export
 from .valuations import register_valuation_routes
 from .holdings_overview import register_holdings_overview_routes
@@ -107,6 +109,7 @@ from .models import (
     MaterialVersionState,
     Membership,
     NavRecord,
+    OperationWorkItem,
     ParseJob,
     Product,
     ProductGrant,
@@ -122,6 +125,7 @@ from .security import (
 )
 from .storage import open_verified, read_verified
 from .trading_calendar import (
+    CLOSURES,
     CalendarUnavailable,
     PUBLIC_HOLIDAY_SOURCES,
     SOURCES,
@@ -321,7 +325,24 @@ def create_app(settings=None):
         require(session, actor, doc.manager_id)
         return doc
 
-    def document_result(session, doc, job=None, material=None, products=(), investors=()):
+    def document_metadata(session, documents):
+        ids = [doc.id for doc in documents]
+        foundations = foundations_for_documents(session, ids)
+        extractions = {job.document_id: job for job in session.scalars(
+            select(ArchiveExtractionJob).where(ArchiveExtractionJob.document_id.in_(ids))
+        )}
+        uploaders = {doc.uploader_id for doc in documents if doc.uploader_id}
+        names = dict(session.execute(select(User.id, User.name).where(User.id.in_(uploaders))).all()) if uploaders else {}
+        return {
+            doc.id: {
+                **foundations.get(doc.id, {}),
+                "extraction": job_result(session, extractions[doc.id]) if doc.id in extractions else None,
+                "uploader_name": names.get(doc.uploader_id),
+            }
+            for doc in documents
+        }
+
+    def document_result(session, doc, job=None, material=None, products=(), investors=(), metadata=None):
         detail = row(job)
         if detail:
             parsed = job.result or {}
@@ -337,9 +358,7 @@ def create_app(settings=None):
         linked_investors = list(investors)
         return {
             **row(doc, {"storage_key"}),
-            "extraction": (job_result(session, extraction) if (extraction := session.scalar(select(ArchiveExtractionJob).where(ArchiveExtractionJob.document_id == doc.id))) else None),
-            "uploader_name": (session.get(User, doc.uploader_id).name if doc.uploader_id and session.get(User, doc.uploader_id) else None),
-            **foundation_for_document(session, doc),
+            **(metadata if metadata is not None else document_metadata(session, [doc])[doc.id]),
             "title": material.title if material else None,
             "category": material.category if material else None,
             "material_type": material.material_type if material else None,
@@ -384,20 +403,19 @@ def create_app(settings=None):
     register_position_import_routes(app, db, user, get_document)
     register_position_change_routes(app, db, user, settings, get_document)
 
-    def bank_account_result(session, account):
-        product_ids = list(
-            session.scalars(
+    def bank_account_result(session, account, product_ids=None):
+        if product_ids is None:
+            product_ids = list(session.scalars(
                 select(InvestorBankAccountProduct.product_id)
                 .where(InvestorBankAccountProduct.bank_account_id == account.id)
                 .order_by(InvestorBankAccountProduct.product_id)
-            )
-        )
+            ))
         return {
             **row(account, {"account_number_ciphertext"}),
             "product_ids": product_ids,
         }
 
-    def investor_result(session, investor, products=(), material_count=0):
+    def investor_result(session, investor, products=(), material_count=0, bank_accounts=None):
         return {
             **row(investor, {"certificate_number_ciphertext"}),
             "products": [
@@ -405,7 +423,7 @@ def create_app(settings=None):
             ],
             "product_ids": [product.id for product in products],
             "material_count": material_count,
-            "bank_accounts": [
+            "bank_accounts": bank_accounts if bank_accounts is not None else [
                 bank_account_result(session, account)
                 for account in session.scalars(
                     select(InvestorBankAccount)
@@ -1072,26 +1090,26 @@ def create_app(settings=None):
             session.scalars(
                 select(NavRecord)
                 .join(EffectiveNav, EffectiveNav.record_id == NavRecord.id)
-                .where(NavRecord.share_id == s.id)
+                .where(NavRecord.manager_id == p.manager_id, NavRecord.share_id == s.id)
                 .order_by(NavRecord.valuation_date)
             )
         )
         versions = []
-        for r in session.scalars(
-            select(NavRecord)
-            .where(NavRecord.share_id == s.id)
-            .order_by(NavRecord.valuation_date.desc(), NavRecord.received_at.desc())
+        for r, effective_id, reversal, actor_name in session.execute(
+            select(NavRecord, EffectiveNav.record_id, EffectiveNav.reversal, User.name)
+            .outerjoin(EffectiveNav, (EffectiveNav.share_id == NavRecord.share_id)
+                       & (EffectiveNav.valuation_date == NavRecord.valuation_date))
+            .outerjoin(User, User.id == NavRecord.actor_id)
+            .where(NavRecord.manager_id == p.manager_id, NavRecord.share_id == s.id)
+            .order_by(NavRecord.valuation_date.desc(), NavRecord.received_at.desc(), NavRecord.id)
             .limit(1000)
         ):
-            e = session.get(EffectiveNav, (s.id, r.valuation_date))
             versions.append(
                 {
                     **row(r),
-                    "effective": bool(e and e.record_id == r.id),
-                    "reversal": bool(e and e.record_id == r.id and e.reversal),
-                    "actor_name": session.get(User, r.actor_id).name
-                    if r.actor_id
-                    else None,
+                    "effective": effective_id == r.id,
+                    "reversal": bool(effective_id == r.id and reversal),
+                    "actor_name": actor_name,
                 }
             )
         return {
@@ -1124,31 +1142,47 @@ def create_app(settings=None):
         )
         if not records:
             return []
-        investor_ids = [record.id for record in records]
-        products_by_investor = {investor_id: [] for investor_id in investor_ids}
+        products_by_investor = {record.id: [] for record in records}
         for investor_id, product in session.execute(
             select(InvestorProduct.investor_id, Product)
             .join(Product, Product.id == InvestorProduct.product_id)
-            .where(InvestorProduct.investor_id.in_(investor_ids))
+            .where(InvestorProduct.manager_id == manager_id)
             .order_by(Product.name)
         ):
-            products_by_investor[investor_id].append(product)
+            products_by_investor.setdefault(investor_id, []).append(product)
         material_counts = dict(
             session.execute(
                 select(
                     DocumentMaterialInvestor.investor_id,
                     func.count(DocumentMaterialInvestor.id),
                 )
-                .where(DocumentMaterialInvestor.investor_id.in_(investor_ids))
+                .where(DocumentMaterialInvestor.manager_id == manager_id)
                 .group_by(DocumentMaterialInvestor.investor_id)
             ).all()
         )
+        account_products = {}
+        for account_id, product_id in session.execute(
+            select(InvestorBankAccountProduct.bank_account_id, InvestorBankAccountProduct.product_id)
+            .where(InvestorBankAccountProduct.manager_id == manager_id)
+            .order_by(InvestorBankAccountProduct.product_id)
+        ):
+            account_products.setdefault(account_id, []).append(product_id)
+        accounts = {}
+        for account in session.scalars(
+            select(InvestorBankAccount)
+            .where(InvestorBankAccount.manager_id == manager_id)
+            .order_by(InvestorBankAccount.status, InvestorBankAccount.bank_name, InvestorBankAccount.id)
+        ):
+            accounts.setdefault(account.investor_id, []).append(
+                bank_account_result(session, account, account_products.get(account.id, []))
+            )
         return [
             investor_result(
                 session,
                 record,
                 products_by_investor[record.id],
                 material_counts.get(record.id, 0),
+                accounts.get(record.id, []),
             )
             for record in records
         ]
@@ -1840,6 +1874,7 @@ def create_app(settings=None):
         mail_item_id: str = "",
         file_kind: str = "all",
         product_collection: str = "",
+        receipt_product_id: str = "",
         category: str = "",
         material_type: str = "",
         verification_status: str = "",
@@ -1940,10 +1975,20 @@ def create_app(settings=None):
                 accessible = accessible.where(~nav_files)
                 if not permissions["investor_read"]:
                     accessible = accessible.where(~share_files)
+            if receipt_product_id:
+                receipt_product = get_product(session, actor, receipt_product_id)
+                if receipt_product.manager_id != manager_id:
+                    raise HTTPException(404, "产品不属于当前管理人")
+                accessible = accessible.where(
+                    Document.media_type != "message/rfc822",
+                    or_(Document.product_id.is_(None), Document.product_id == receipt_product_id),
+                    or_(~Document.id.in_(product_link_ids), Document.id.in_(product_link_ids.where(
+                        DocumentMaterialProduct.product_id == receipt_product_id))),
+                )
             if file_kind == "archives":
                 accessible = accessible.where(archive_condition)
             else:
-                if not product_collection:
+                if not product_collection and not receipt_product_id:
                     accessible = accessible.where(~Document.id.in_(data_evidence_ids))
                 if file_kind == "files":
                     accessible = accessible.where(~archive_condition)
@@ -1966,21 +2011,13 @@ def create_app(settings=None):
             pending_condition = ~Document.id.in_(organized_ids)
             attention_condition = Document.id.in_(attention_ids)
 
-            def count_documents(condition=None):
-                statement = accessible
-                if condition is not None:
-                    statement = statement.where(condition)
-                return session.scalar(
-                    select(func.count()).select_from(statement.subquery())
-                ) or 0
-
-            counts = {
-                "all": count_documents(),
-                "pending": count_documents(pending_condition),
-                "linked": count_documents(linked_condition),
-                "attention": count_documents(attention_condition),
-                "work": count_documents(or_(pending_condition, attention_condition)),
-            }
+            counts = dict(session.execute(accessible.with_only_columns(
+                func.count().label("all"),
+                func.count().filter(pending_condition).label("pending"),
+                func.count().filter(linked_condition).label("linked"),
+                func.count().filter(attention_condition).label("attention"),
+                func.count().filter(or_(pending_condition, attention_condition)).label("work"),
+            )).mappings().one())
             filtered = accessible
             if mail_item_id:
                 source_mail = session.get(MailItem, mail_item_id)
@@ -2333,6 +2370,7 @@ def create_app(settings=None):
                 select(Investor).where(Investor.id.in_(referenced_investor_ids))
             )
         } if referenced_investor_ids else {}
+        metadata = document_metadata(session, documents)
         result = []
         for doc in documents:
             product_ids = (
@@ -2360,6 +2398,7 @@ def create_app(settings=None):
                     materials.get(doc.id),
                     linked_products,
                     linked_investors,
+                    metadata[doc.id],
                 )
             )
         return {**page_result, "items": result} if page_result else result
@@ -3017,7 +3056,8 @@ def create_app(settings=None):
 
     @app.get("/api/managers/{manager_id}/tasks")
     def tasks(
-        manager_id: str, actor=Depends(user), session=Depends(db, scope="function")
+        manager_id: str, active_only: bool = False,
+        actor=Depends(user), session=Depends(db, scope="function")
     ):
         permissions = require(session, actor, manager_id, "member")
         query = (
@@ -3033,7 +3073,7 @@ def create_app(settings=None):
             query = query.where(or_(ExceptionTask.kind != "valuation", ExceptionTask.product_id.in_(
                 select(ProductGrant.product_id).where(ProductGrant.user_id == actor.id))))
         active = list(session.scalars(query.where(ExceptionTask.status != "resolved")))
-        recent = list(
+        recent = [] if active_only else list(
             session.scalars(query.where(ExceptionTask.status == "resolved").limit(100))
         )
         # Never hide an old unresolved task merely because newer resolved tasks exist.
@@ -3583,17 +3623,34 @@ def create_app(settings=None):
     def operations_calendar(
         manager_id: str,
         month: str,
+        include_work: bool = False,
         actor=Depends(user),
         session=Depends(db, scope="function"),
     ):
         if not re.fullmatch(r"20\d{2}-(?:0[1-9]|1[0-2])", month):
             raise HTTPException(422, "月份格式应为 YYYY-MM")
-        manager_permission(session, actor, manager_id)
+        permissions = manager_permission(session, actor, manager_id)
         year, month_number = (int(value) for value in month.split("-"))
-        dates = month_days(year, month_number)
+        covered = year in CLOSURES
+        # Stored appointments remain readable even if trading days are unknown.
+        if include_work and not covered:
+            dates = [date(year, month_number, i) for i in range(1, monthrange(year, month_number)[1] + 1)]
+        else:
+            dates = month_days(year, month_number)
+        counts = {}
+        if include_work:
+            counts = dict(session.execute(
+                select(OperationWorkItem.business_date, func.count())
+                .where(*visible_work_items(manager_id, actor, permissions),
+                       OperationWorkItem.status.in_(["open", "waiting"]),
+                       OperationWorkItem.business_date.between(str(dates[0]), str(dates[-1])))
+                .group_by(OperationWorkItem.business_date)
+            ).all())
         return {
             "month": month,
             "calendar_version": VERSION,
+            "trading_calendar_available": covered,
+            "calendar_through": max(CLOSURES),
             "sources": {
                 "trading_days": SOURCES.get(year),
                 "public_holidays": PUBLIC_HOLIDAY_SOURCES.get(year),
@@ -3603,7 +3660,8 @@ def create_app(settings=None):
                 {
                     "date": day.isoformat(),
                     "weekday": day.weekday(),
-                    "trading_day": is_trading_day(day),
+                    "trading_day": is_trading_day(day) if covered else None,
+                    **({"work_count": counts.get(str(day), 0)} if include_work else {}),
                     "holiday_name": public_holiday(day),
                     "makeup_workday": is_makeup_workday(day),
                 }

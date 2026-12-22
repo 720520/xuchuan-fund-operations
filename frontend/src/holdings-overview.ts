@@ -52,22 +52,52 @@ export function aggregateHoldings(rows: HoldingRow[], byProduct = false): Holdin
     const code = h.code.split(".").at(-1)!;
     const key = JSON.stringify([byProduct ? h.product.id : null, byProduct ? h.code : code, h.category,
       h.direction, h.currency, h.product.currency]);
-    groups.set(key, [...(groups.get(key) || []), h]);
+    const group = groups.get(key);
+    if (group) group.push(h);
+    else groups.set(key, [h]);
   });
   return [...groups].map(([key, items]) => ({ key, name: items[0].name, code: items[0].code.split(".").at(-1)!,
     category: items[0].category, direction: items[0].direction, quantity: total(items.map(h => h.quantity)),
-    amount: total(items.map(h => h.market_value)), gain: total(items.map(h => h.valuation_gain)), rows: items,
+    amount: marketTotal(items, items[0].category === "期货"), gain: total(items.map(h => h.valuation_gain)), rows: items,
   })).sort((a, b) => Math.abs(b.amount ?? 0) - Math.abs(a.amount ?? 0));
 }
+export function marketTotal(rows: HoldingRow[], absolute = false) {
+  // Take the sign off the decimal text before adding, preserving fractional units.
+  return total(rows.map(row => absolute && row.market_value != null
+    ? String(row.market_value).replace(/^-/, "") : row.market_value));
+}
+
+export function selectScope(products: OverviewProduct[], selected: string[] | null, currency: string) {
+  const selectedIds = selected && new Set(selected);
+  const chosen = selectedIds ? products.filter(p => selectedIds.has(p.id)) : products;
+  const currencies = [...new Set(chosen.map(p => p.currency))].sort();
+  const activeCurrency = currencies.includes(currency) ? currency : currencies[0] || currency;
+  return { chosen, currencies, activeCurrency, scoped: chosen.filter(p => p.currency === activeCurrency) };
+}
+
+export function directionalAmounts(rows: HoldingRow[]) {
+  const buy = rows.filter(h => h.direction === "买方"), sell = rows.filter(h => h.direction === "卖方");
+  const unknown = rows.length - buy.length - sell.length;
+  // An unclassified position could belong to either side. Never display a false zero.
+  return {
+    buy: unknown && !buy.length ? null : marketTotal(buy, true),
+    sell: unknown && !sell.length ? null : marketTotal(sell, true),
+    unknown,
+  };
+}
+
 export function portfolioStats(products: OverviewProduct[]) {
   const covered = products.filter(p => p.snapshot), rows = holdingRows(covered);
-  // An empty category in a valid snapshot is zero; absent snapshots are unknown.
-  const sum = (items: HoldingRow[], absolute = false) => covered.length ? total(items.map(h => {
-    const value = numeric(h.market_value); return value === null ? null : absolute ? Math.abs(value) : value;
-  })) : null;
-  const securities = rows.filter(h => holdingKind(h) === "security"), futures = rows.filter(h => holdingKind(h) === "future"), options = rows.filter(h => holdingKind(h) === "option");
-  return { covered, rows, securities, futures, options, net: covered.length ? total(covered.map(p => p.snapshot!.summary.net_assets)) : null,
-    security: sum(securities), future: sum(futures, true), long: sum(futures.filter(h => h.direction === "买方"), true),
-    short: sum(futures.filter(h => h.direction === "卖方"), true), buy: sum(options.filter(h => h.direction === "买方"), true),
-    sell: sum(options.filter(h => h.direction === "卖方"), true), unknownDirections: [...futures, ...options].filter(h => !h.direction).length };
+  const securities = rows.filter(h => holdingKind(h) === "security");
+  const futures = rows.filter(h => holdingKind(h) === "future");
+  const options = rows.filter(h => holdingKind(h) === "option");
+  const future = directionalAmounts(futures), option = directionalAmounts(options);
+  return { covered, rows, securities, futures, options,
+    net: covered.length ? total(covered.map(p => p.snapshot!.summary.net_assets)) : null,
+    security: covered.length ? marketTotal(securities) : null,
+    future: covered.length ? marketTotal(futures, true) : null,
+    long: covered.length ? future.buy : null, short: covered.length ? future.sell : null,
+    buy: covered.length ? option.buy : null, sell: covered.length ? option.sell : null,
+    unknownDirections: future.unknown + option.unknown, unknownOptions: option.unknown, unknownFutures: future.unknown,
+  };
 }

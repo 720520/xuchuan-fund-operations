@@ -21,6 +21,7 @@ from sqlalchemy import func, literal, or_, select, union_all
 
 from .db import now
 from .models import ArchiveExtractionJob, Document, ExceptionTask, Mailbox, ParseJob, PositionImportJob, ValuationImport, ValuationSnapshot
+from .read_batch import TaskReadBatch
 from .security import require
 
 log = logging.getLogger(__name__)
@@ -275,30 +276,54 @@ def register_processing_routes(app, db, user, settings, issue_row):
         sources = union_all(*queries).subquery()
         total = session.scalar(select(func.count()).select_from(sources))
         rows = session.execute(select(sources).order_by(sources.c.updated_at.desc(), sources.c.stage,
-            sources.c.document_id).limit(limit).offset(offset)).mappings()
+            sources.c.document_id).limit(limit).offset(offset)).mappings().all()
+        # Load the current page only. An original may have different jobs in different stages.
+        jobs = {}
+        for stage_key, model in models.items():
+            ids = [row["document_id"] for row in rows if row["stage"] == stage_key]
+            if ids:
+                for job in session.scalars(select(model).where(
+                    model.manager_id == manager_id, model.document_id.in_(ids)
+                )):
+                    jobs[stage_key, job.document_id] = job
+        snapshot_ids = [job.snapshot_id for job in jobs.values()
+                        if isinstance(job, ValuationImport) and job.snapshot_id]
+        snapshot_keys = {
+            snapshot_id: f"valuation:{product_id}:{valuation_date}"
+            for snapshot_id, product_id, valuation_date in session.execute(
+                select(ValuationSnapshot.id, ValuationSnapshot.product_id, ValuationSnapshot.valuation_date)
+                .where(ValuationSnapshot.manager_id == manager_id, ValuationSnapshot.id.in_(snapshot_ids))
+            )
+        } if snapshot_ids else {}
+        prefixes = {"extraction": "archive-extraction:", "position": "investor_position_import:",
+                    "parse": "parse:", "valuation": "parse:"}
+        keys = {prefixes[key] + doc_id for key, doc_id in jobs} | set(snapshot_keys.values())
+        related = {issue.dedup_key: issue for issue in session.scalars(select(ExceptionTask).where(
+            ExceptionTask.manager_id == manager_id, ExceptionTask.dedup_key.in_(keys)
+        ))} if keys else {}
+        batch = TaskReadBatch(session, list(related.values()))
+        names = dict(session.execute(select(Document.id, Document.filename).where(
+            Document.manager_id == manager_id, Document.id.in_([row["document_id"] for row in rows])
+        )).all()) if rows else {}
         items = []
         for row in rows:
-            model = models[row["stage"]]
-            job = session.scalar(select(model).where(model.manager_id == manager_id, model.document_id == row["document_id"]))
-            document = session.get(Document, row["document_id"])
-            prefix = {"extraction": "archive-extraction:", "position": "investor_position_import:",
-                      "parse": "parse:", "valuation": "parse:"}[row["stage"]]
-            keys = [prefix + document.id]
-            if row["stage"] == "valuation" and job.snapshot_id:
-                snapshot = session.get(ValuationSnapshot, job.snapshot_id)
-                if snapshot and snapshot.manager_id == manager_id:
-                    keys.append(f"valuation:{snapshot.product_id}:{snapshot.valuation_date}")
-            issues = list(session.scalars(select(ExceptionTask).where(
-                ExceptionTask.manager_id == manager_id, ExceptionTask.dedup_key.in_(keys)
-            ).order_by(ExceptionTask.created_at, ExceptionTask.id)))
+            key, doc_id = row["stage"], row["document_id"]
+            job = jobs.get((key, doc_id))
+            if job is None or doc_id not in names:
+                continue
+            keys = [prefixes[key] + doc_id]
+            if key == "valuation" and job.snapshot_id in snapshot_keys:
+                keys.append(snapshot_keys[job.snapshot_id])
+            issues = sorted((related[k] for k in keys if k in related),
+                            key=lambda issue: (issue.created_at, issue.id))
             if row["stage"] == "parse":
                 errors = (job.result or {}).get("errors", [])
                 reason = next((error.get("reason") or error.get("message") for error in errors
                     if isinstance(error, dict) and (error.get("reason") or error.get("message"))), "解析结果需要核对")
             else:
                 reason = (job.error_message if row["stage"] == "position" else job.error) or "处理结果需要核对"
-            items.append({**row, "filename": document.filename, "reason": reason,
-                "issues": [issue_row(session, issue) for issue in issues],
+            items.append({**row, "filename": names[doc_id], "reason": reason,
+                "issues": [issue_row(session, issue, batch) for issue in issues],
                 "handled": bool(issues) and all(issue.status == "resolved" for issue in issues)})
         from .archive_extraction import batch_retry_query, BATCH_RETRY_LIMIT
         retry_count = session.scalar(select(func.count()).select_from(

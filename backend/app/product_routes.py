@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from fastapi import Depends, File, Form, HTTPException, UploadFile
@@ -20,6 +20,7 @@ from .products import product_rows
 from .security import audit, require, rights
 from .services import change_product_lifecycle
 from .trading_calendar import (
+    CLOSURES,
     CalendarUnavailable,
     SOURCES,
     VERSION,
@@ -243,8 +244,13 @@ def register_product_routes(
             "enabled": False, "start_date": today.isoformat(), "followup_time": "09:00",
             "last_checked_at": None, "error": None,
         }
+        last_year = max(CLOSURES)
+        warning = None
+        if not error and today + timedelta(days=45) > date(last_year, 12, 31):
+            warning = (f"交易日历仅覆盖至 {last_year} 年末，请尽快更新。"
+                       "未覆盖日期的净值应收和跨年跟进需人工核对。")
         return {**value, "calendar": VERSION, "calendar_sources": SOURCES,
-                "calendar_error": error, "suggested_valuation_date": suggested}
+                "calendar_warning": warning, "calendar_error": error, "suggested_valuation_date": suggested}
 
     @app.put("/api/managers/{manager_id}/receipt-policy")
     def save_receipt_policy(manager_id: str, data: S.ReceiptPolicyInput,

@@ -65,19 +65,13 @@ class ReadBatch:
         return self.mails.get(document_id)
 
 
-class SourceReadBatch(ReadBatch):
-    def __init__(self, session, documents):
+class DocumentAccessBatch(ReadBatch):
+    """Preload the metadata used by get_document without running ingestion rules."""
+    def __init__(self, session, ids, *, originals=None):
         super().__init__(session)
-        from .valuations import eligible
-
-        self.records[Document] = {doc.id: doc for doc in documents}
-        self.load_documents(self.records[Document], archive_ancestors=True)
-        ids = self.records[Document].keys()
-        self.load(DocumentMaterial, ids)
-        self.eligible_documents = set()
-        for batch in chunks(ids):
-            self.eligible_documents.update(session.scalars(
-                select(Document.id).where(Document.id.in_(batch), eligible())))
+        self.records[Document] = {doc.id: doc for doc in originals or ()}
+        self.load_documents(ids, archive_ancestors=originals is not None)
+        self.load(DocumentMaterial, self.records[Document])
         self.extraction_parents = None
 
     def has_extraction(self, document_id):
@@ -89,6 +83,18 @@ class SourceReadBatch(ReadBatch):
                         ArchiveExtractionJob.document_id == Document.id)
                     .where(Document.parent_id.in_(batch)).distinct()))
         return document_id in self.extraction_parents
+
+
+class SourceReadBatch(DocumentAccessBatch):
+    def __init__(self, session, documents):
+        documents = list(documents)
+        super().__init__(session, (doc.id for doc in documents), originals=documents)
+        from .valuations import eligible
+
+        self.eligible_documents = set()
+        for batch in chunks(self.records[Document]):
+            self.eligible_documents.update(session.scalars(
+                select(Document.id).where(Document.id.in_(batch), eligible())))
 
 
 class TaskReadBatch(ReadBatch):

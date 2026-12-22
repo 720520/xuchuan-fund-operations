@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aggregateHoldings, fundingRows, holdingRows, portfolioStats, total } from '../src/holdings-overview.ts';
+import { aggregateHoldings, fundingRows, holdingRows, portfolioStats, selectScope, total } from '../src/holdings-overview.ts';
 
 const holding = (code, category, amount, direction = null, overrides = {}) => ({
   code, name: code, category, market_value: amount, direction, currency: 'CNY', quantity: '2',
@@ -58,4 +58,30 @@ test('options infer only explicit rights/obligations and keep unknown directions
   assert.equal(s.rows[0].directionInferred, true);
   assert.equal(s.rows[2].direction, null);
   assert.deepEqual(fundingRows([p]), []);
+});
+
+test('currency follows the selected products and never combines different currencies', () => {
+  const cny = product('local'), usd = product('foreign', [], 'USD');
+  const onlyUsd = selectScope([cny, usd], ['foreign'], 'CNY');
+  assert.deepEqual(onlyUsd.currencies, ['USD']);
+  assert.equal(onlyUsd.activeCurrency, 'USD');
+  assert.deepEqual(onlyUsd.scoped, [usd]);
+  assert.deepEqual(selectScope([cny, usd], null, 'CNY').scoped, [cny]);
+  assert.deepEqual(selectScope([cny, usd], [], 'CNY').scoped, []);
+});
+
+test('unclassified options and futures do not imply zero on either unobserved side', () => {
+  const s = portfolioStats([product('a', [holding('IC', '期货', '-35'), holding('X', '期权', '30'),
+    holding('Y', '期权', '-50', '卖方')])]);
+  assert.deepEqual([s.unknownOptions, s.unknownFutures], [1, 1]);
+  assert.deepEqual([s.long, s.short, s.buy, s.sell], [null, null, null, 50]);
+  assert.equal(s.future, 35);
+});
+
+test('same-side futures use gross value, while signed security sums retain decimal precision', () => {
+  const s = portfolioStats([product('a', [holding('IC', '期货', '120', '买方'), holding('IC', '期货', '-100', '买方'),
+    holding('A', '股票', '10000000000000000.01'), holding('B', '股票', '-10000000000000000'), holding('C', '股票', '0.02')])]);
+  assert.equal(s.long, 220);
+  assert.equal(aggregateHoldings(s.futures)[0].amount, s.future);
+  assert.equal(s.security, 0.03);
 });

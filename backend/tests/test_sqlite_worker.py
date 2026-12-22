@@ -80,6 +80,8 @@ def test_worker_retries_busy_round_and_remains_stoppable(monkeypatch, busy_error
     calls, waits = [], []
     monkeypatch.setattr(worker.threading, "Event", lambda: stop)
     monkeypatch.setattr(stop, "wait", lambda seconds: waits.append(seconds))
+    # This stub replaces the DB factory. Report polling has its own integration tests.
+    monkeypatch.setattr(worker, "start_report_worker", lambda *_: None)
     monkeypatch.setattr(worker, "connect", lambda _: (None, object()))
     monkeypatch.setattr(worker.signal, "signal", lambda *_: None)
     monkeypatch.setattr(sys, "argv", ["worker", "--mail"])
@@ -100,6 +102,8 @@ def test_worker_retries_busy_round_and_remains_stoppable(monkeypatch, busy_error
 @pytest.mark.parametrize("once", [False, True])
 def test_worker_does_not_hide_fatal_or_one_shot_failures(monkeypatch, busy_error, once):
     failure = busy_error if once else RuntimeError("unexpected failure")
+    # This stub replaces the DB factory. Report polling has its own integration tests.
+    monkeypatch.setattr(worker, "start_report_worker", lambda *_: None)
     monkeypatch.setattr(worker, "connect", lambda _: (None, object()))
     monkeypatch.setattr(worker.signal, "signal", lambda *_: None)
     monkeypatch.setattr(sys, "argv", ["worker"] + (["--once"] if once else []))

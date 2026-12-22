@@ -5,13 +5,15 @@ import { CanvasEditor } from './CanvasEditor';
 import { createReportId, type CanvasLayout } from './canvas-model';
 import type { PreviewSnapshot, ReportDraft, ReportExport } from './types';
 import { blankCanvas, systemCanvas, placeholderSnapshot, type SavedTemplate } from './designer-model';
+import type { MetricDefinition, MetricScope } from './metric-types';
 import { checkLayout } from './check-layout';
 
 type Target = { product_id: string; share_id: string; label: string };
 type BatchItem = Target & { request_id: string; snapshot?: PreviewSnapshot; overflow?: number; checked?: boolean; error?: string; draft?: ReportDraft; exported?: ReportExport };
 type Batch = { canvas: CanvasLayout; date: string; signature: string; items: BatchItem[] };
-export function ReportDesigner({ managerId, products, canDownload, seed, onBack, onOpen, onCreated }: {
+export function ReportDesigner({ managerId, products, canDownload, seed, metricDefinitions, metricsRevision, onManageMetrics, onBack, onOpen, onCreated }: {
   managerId: string; products: Product[]; canDownload: boolean; seed: CanvasLayout;
+  metricDefinitions: MetricDefinition[]; metricsRevision: number; onManageMetrics: (scope: MetricScope) => void;
   onBack: () => void; onOpen: (draft: ReportDraft) => void; onCreated: () => void;
 }) {
   const [canvas, setCanvas] = useState(seed), [name, setName] = useState('未命名模板');
@@ -28,9 +30,12 @@ export function ReportDesigner({ managerId, products, canDownload, seed, onBack,
   const activeProducts = products.filter(p => p.lifecycle_status !== 'archived');
   const product = activeProducts.find(p => p.id === productId);
   const targets = useMemo<Target[]>(() => products.filter(p => p.lifecycle_status !== 'archived').flatMap(p => p.shares.map(s => ({ product_id: p.id, share_id: s.id, label: `${p.name} · ${s.name}` }))), [products]);
-  const signature = JSON.stringify({ canvas, date, selected: [...selected].sort() });
+  const signature = JSON.stringify({ canvas, date, metricsRevision, selected: [...selected].sort() });
   const batchCurrent = batch?.signature === signature;
-  const preview = snapshot || placeholderSnapshot();
+  const placeholder = placeholderSnapshot();
+  for (const definition of metricDefinitions) placeholder.metrics[definition.key] = { raw: null, display: `[${definition.name}]`, status: 'unavailable', label: definition.name };
+  const preview = snapshot || placeholder;
+  function inspectMetric(key?: string) { onManageMetrics({ product_id: productId, share_id: shareId, report_date: date, key }); }
   function mayLeave() { return !busy && (!dirty || window.confirm('版式有尚未保存为模板的修改，确定放弃并切换吗？')); }
   useEffect(() => {
     const unload = (e: BeforeUnloadEvent) => { if (dirty || busy) { e.preventDefault(); e.returnValue = ''; } };
@@ -46,7 +51,7 @@ export function ReportDesigner({ managerId, products, canDownload, seed, onBack,
       value => { if (active) setSnapshot(value); }, e => { if (active) setPreviewError(e.message); }
     ).finally(() => { if (active) setPreviewLoading(false); });
     return () => { active = false; };
-  }, [managerId, productId, shareId, date]);
+  }, [managerId, productId, shareId, date, metricsRevision]);
   async function run(label: string, task: () => Promise<void>) {
     setBusy(label); setError(''); setMessage('');
     try { await task(); } catch (e) { setError((e as Error).message); } finally { setBusy(''); }
@@ -139,7 +144,8 @@ export function ReportDesigner({ managerId, products, canDownload, seed, onBack,
     </div></details>
     <p role="status">{previewLoading ? '正在加载产品数据…' : snapshot ? `实际数据预览：${snapshot.product.name} · ${snapshot.product.share_label} · 净值截至 ${snapshot.nav_date || '暂无'}` : '版式占位预览 · 尚未绑定产品，不显示示例收益数字'}</p>
     {previewError && <p role="alert">{previewError}</p>}
-    <CanvasEditor key={editorKey} layout={canvas} report={preview} editable={!busy} onChange={setCanvas} />
+    <div className="wr-actions"><Button variant="outline" disabled={!!busy} onClick={() => inspectMetric()}>指标管理 / 数据核对</Button></div>
+    <CanvasEditor metricDefinitions={metricDefinitions} onInspectMetric={inspectMetric} key={editorKey} layout={canvas} report={preview} editable={!busy} onChange={setCanvas} />
     <section className="wr-batch"><h3>2 · 选择产品，生成周报</h3><p>明确勾选产品份额（最多50份）。先检查实际数据和文字溢出，再生成独立周报。</p>
       <div className="wr-create"><label>筛选产品<input aria-label="筛选报表产品" value={search} disabled={!!busy} onChange={e => setSearch(e.target.value)} /></label><label>报告日期<input aria-label="批量报告日期" type="date" value={date} disabled={!!busy} onChange={e => setDate(e.target.value)} /></label></div>
       <div className="wr-targets">{targets.filter(t => t.label.toLowerCase().includes(search.toLowerCase())).map(t => <label key={t.share_id}><input type="checkbox" disabled={!!busy || (!selected.includes(t.share_id) && selected.length >= 50)} checked={selected.includes(t.share_id)} onChange={e => setSelected(s => e.target.checked ? [...s, t.share_id] : s.filter(v => v !== t.share_id))} />{t.label}</label>)}</div>
@@ -147,7 +153,7 @@ export function ReportDesigner({ managerId, products, canDownload, seed, onBack,
         <Button disabled={!!busy || !batchCurrent || !batch?.items.some(i => !i.draft && i.checked && !i.overflow)} onClick={() => void generate()}>生成周报 / 重试失败项</Button>
         {canDownload && (['pdf', 'png', 'jpg'] as const).map(kind => <Button key={kind} variant="outline" disabled={!!busy || !batch?.items.some(i => i.draft)} onClick={() => void exportBatch(kind)}>打包 {kind.toUpperCase()}</Button>)}
       </div>
-      {batch && !batchCurrent && <p className="wr-notice">版式、日期或所选产品已变化，请重新检查后生成。下方结果属于上一次检查的批次。</p>}
+      {batch && !batchCurrent && <p className="wr-notice">版式、日期、所选产品或指标数据已变化，请重新检查后生成。下方结果属于上一次检查的批次。</p>}
       {batch && <div className="wr-batch-results">{batch.items.map(item => <article key={item.share_id}><strong>{item.label}</strong><span>{item.exported ? '已导出' : item.draft ? '已生成' : item.checked && !item.overflow ? '版式检查通过' : '待处理'}</span>
         {item.error && <p role="alert">{item.error}</p>}
         <details><summary>数据提示 · {(item.draft?.snapshot || item.snapshot)?.warnings?.length || 0} 项</summary>{(item.draft?.snapshot || item.snapshot)?.warnings?.map(w => <p key={w}>{w}</p>)}</details>

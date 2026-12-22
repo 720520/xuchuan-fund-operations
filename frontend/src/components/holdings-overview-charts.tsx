@@ -1,6 +1,6 @@
 import { useState, type CSSProperties } from "react";
 import { valuationAmount as amount } from "../valuation";
-import { fundingRows, holdingKind, holdingRows, numeric, portfolioStats, shortProduct, total,
+import { directionalAmounts, fundingRows, holdingKind, numeric, type portfolioStats, shortProduct, total,
   type HoldingKind, type OverviewProduct } from "../holdings-overview";
 
 export type ChartDetail = { kind: HoldingKind; productId?: string; category?: string; account?: string };
@@ -11,7 +11,7 @@ export function ProductScaleChart({ products, open }: { products: OverviewProduc
   if (!products.length) return <p className="license-empty">缺少有效明细，未覆盖产品不按零规模处理。</p>;
   const items = products.map(p => ({ p, value: numeric(p.snapshot?.summary.net_assets) }))
     .sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
-  const sum = total(items.map(i => i.value));
+  const sum = total(items.map(i => i.p.snapshot?.summary.net_assets));
   const canShare = sum !== null && sum > 0 && items.every(i => i.value !== null && i.value >= 0);
   const active = items.find(i => i.p.id === hovered);
   let offset = 0;
@@ -45,21 +45,26 @@ export function ProductScaleChart({ products, open }: { products: OverviewProduc
 }
 
 type Column = { id: string; label: string; values: (number | null)[]; detail: ChartDetail; unknown?: boolean };
-export function HoldingsChart({ products, kind, open }: { products: OverviewProduct[]; kind: HoldingKind; open: (d: ChartDetail) => void }) {
-  const s = portfolioStats(products), derivative = kind === "future" || kind === "option";
+export function HoldingsChart({ stats: s, kind, open }: { stats: ReturnType<typeof portfolioStats>; kind: HoldingKind; open: (d: ChartDetail) => void }) {
+  const derivative = kind === "future" || kind === "option";
   if (!s.covered.length) return <p className="license-empty">缺少有效明细，无法判断持仓，未按零处理。</p>;
   const labels = kind === "future" ? ["多头", "空头"] : kind === "option" ? ["买方资产", "卖方负债"] : ["账面金额"];
   let values: Column[];
   if (derivative) {
+    const byProduct = new Map<string, typeof s.rows>();
+    for (const row of kind === "future" ? s.futures : s.options) {
+      const group = byProduct.get(row.product.id);
+      if (group) group.push(row);
+      else byProduct.set(row.product.id, [row]);
+    }
     values = s.covered.map(p => {
-      const hs = holdingRows([p]).filter(h => holdingKind(h) === kind);
+      const hs = byProduct.get(p.id) || [];
+      const sides = directionalAmounts(hs);
       return { id: p.id, label: shortProduct(p), count: hs.length, detail: { kind, productId: p.id },
-        values: ["买方", "卖方"].map(direction => total(hs.filter(h => h.direction === direction).map(h => {
-          const n = numeric(h.market_value); return n === null ? null : Math.abs(n);
-        }))), unknown: hs.some(h => !h.direction) };
+        values: [sides.buy, sides.sell], unknown: Boolean(sides.unknown) };
     }).filter(v => v.count).sort((a, b) => Math.max(...b.values.map(v => v ?? 0)) - Math.max(...a.values.map(v => v ?? 0)));
   } else {
-    const funds = kind === "funds", rows = funds ? fundingRows(products) : s.rows.filter(h => holdingKind(h) === kind);
+    const funds = kind === "funds", rows = funds ? fundingRows(s.covered) : s.rows.filter(h => holdingKind(h) === kind);
     values = [...new Set(rows.map(h => funds ? h.code : h.category))].map(key => ({ id: key,
       label: funds ? rows.find(h => h.code === key)!.name : key,
       detail: funds ? { kind, account: key } : { kind, category: key },
@@ -68,10 +73,12 @@ export function HoldingsChart({ products, kind, open }: { products: OverviewProd
   }
   const shown = values.slice(0, 6), max = Math.max(...shown.flatMap(v => v.values.map(n => Math.abs(n ?? 0))), 1);
   const ceiling = Math.ceil(max / 10 ** (Math.floor(Math.log10(max)) - 1)) * 10 ** (Math.floor(Math.log10(max)) - 1);
-  const totals = labels.map((_, i) => total(values.map(v => v.values[i])));
+  const totals = kind === "future" ? [s.long, s.short] : kind === "option" ? [s.buy, s.sell]
+    : kind === "security" ? [s.security] : labels.map((_, i) => total(values.map(v => v.values[i])));
   const negative = values.some(v => v.values.some(n => n !== null && n < 0));
   return <>
     <div className="license-chart-summary">{labels.map((label, i) => <div key={label}><span><i className={i ? "secondary" : ""} />{label}</span><strong>{amount(totals[i])}<small>万元</small></strong></div>)}<span className="license-chart-unit">{kind === "future" ? "合约名义金额" : "账面价值"}{negative ? "（柱高取绝对值）" : ""}</span></div>
+    {values.some(v => v.unknown) && <p className="license-warning">买卖方向待确认的记录未计入分项，点击明细可核对。</p>}
     {shown.length ? <div className="license-column-chart">
       <div className="license-y-axis" aria-hidden="true">{[1, .5, 0].map(n => <span key={n}>{amount(ceiling * n)}</span>)}</div>
       <div className="license-columns" style={{ "--column-count": shown.length } as CSSProperties}>

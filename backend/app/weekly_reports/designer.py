@@ -7,6 +7,7 @@ from ..models import Manager
 from ..security import require, audit
 from .schemas import ReportModel
 from .canvas import CanvasLayout
+from .metrics import validate_bindings
 from .editor import CreateDraft, initial_content, build_snapshot
 from .models import WeeklyReportTemplate as Template, WeeklyReportTemplateVersion as TemplateVersion
 
@@ -46,6 +47,7 @@ def register_designer_routes(app, db, user, get_product):
     @app.post('/api/managers/{manager_id}/weekly-report-templates', status_code=201)
     def create(manager_id: str, data: TemplateInput, actor=Depends(user), session=Depends(db, scope='function')):
         require(session, actor, manager_id, 'write')
+        validate_bindings(session, manager_id, data.canvas)
         if not data.name.strip():
             raise HTTPException(422, '请填写模板名称')
         row = Template(manager_id=manager_id, owner_id=actor.id, name=data.name.strip())
@@ -62,6 +64,7 @@ def register_designer_routes(app, db, user, get_product):
     @app.put('/api/weekly-report-templates/{template_id}')
     def edit(template_id: str, data: TemplateUpdate, actor=Depends(user), session=Depends(db, scope='function')):
         row = access(session, actor, template_id)
+        validate_bindings(session, row.manager_id, data.canvas)
         if not data.name.strip():
             raise HTTPException(422, '请填写模板名称')
         changed = session.execute(update(Template).where(Template.id == row.id, Template.revision == data.revision).values(name=data.name.strip(), revision=data.revision + 1, updated_at=now()))
@@ -77,7 +80,7 @@ def register_designer_routes(app, db, user, get_product):
         product = get_product(session, actor, data.product_id)
         if product.manager_id != manager_id:
             raise HTTPException(422, '产品不属于当前管理人')
-        content = initial_content(product, session.get(Manager, manager_id), data.template)
+        content = initial_content(product, session.get(Manager, manager_id), data.template, session=session, share_id=data.share_id)
         if data.canvas:
             content.layout_mode = 'canvas'; content.canvas = data.canvas
         return build_snapshot(session, product, data.share_id, data.report_date.isoformat(), content)

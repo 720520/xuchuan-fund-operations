@@ -3,6 +3,7 @@ import logging
 import signal
 import threading
 import time
+from datetime import datetime, timezone
 
 from sqlalchemy import or_, select
 
@@ -181,6 +182,15 @@ def run_once(factory, settings, mail=False):
     return parsed
 
 
+def start_report_worker(factory, settings, stop):
+    from .weekly_reports.publication import report_loop
+
+    thread = threading.Thread(target=report_loop, args=(factory, settings, stop),
+                              daemon=True, name="report-worker")
+    thread.start()
+    return thread
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
@@ -199,22 +209,32 @@ def main():
     next_mail = 0.0
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
-    while not stop.is_set():
-        sync_due = args.mail and time.monotonic() >= next_mail
-        try:
-            run_once(factory, settings, sync_due)
-        except Exception as exc:
-            if args.once or not is_sqlite_busy(exc):
-                raise
-            log.warning("本机数据库暂时被占用，当前事务已回滚，10 秒后重试")
+    reports = None if args.once else start_report_worker(factory, settings, stop)
+    try:
+        while not stop.is_set():
+            sync_due = args.mail and time.monotonic() >= next_mail
+            try:
+                run_once(factory, settings, sync_due)
+            except Exception as exc:
+                if args.once or not is_sqlite_busy(exc):
+                    raise
+                log.warning("本机数据库暂时被占用，当前事务已回滚，10 秒后重试")
+                stop.wait(10)
+                continue
+            if sync_due:
+                next_mail = time.monotonic() + 60
+            if args.once:
+                from .weekly_reports.publication import process_one, schedule_due
+
+                schedule_due(factory, datetime.now(timezone.utc))
+                process_one(factory, settings)
+                break
+            # Upload parsing stays responsive even when mailbox polling is less frequent.
             stop.wait(10)
-            continue
-        if sync_due:
-            next_mail = time.monotonic() + 60
-        if args.once:
-            break
-        # Upload parsing stays responsive even when mailbox polling is less frequent.
-        stop.wait(10)
+    finally:
+        stop.set()
+        if reports:
+            reports.join(timeout=2)
 
 
 if __name__ == "__main__":

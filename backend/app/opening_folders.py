@@ -5,6 +5,7 @@ import io
 import os
 import tempfile
 import zipfile
+from collections import defaultdict
 from pathlib import Path
 from urllib.parse import quote
 
@@ -17,16 +18,17 @@ from .account_opening import _allocate_path, _safe_component
 from .db import now, uid
 from .material_bulk import _csv_safe
 from .models import OpeningFolder, OpeningFolderExport, Product
+from .read_batch import DocumentAccessBatch
 from .security import audit, require
 from .simple_archive import save_original
 from .storage import open_verified, read_verified
 
 
 def register_opening_folder_routes(app, db, user, settings, get_document):
-    def documents(session, actor, manager_id, ids):
+    def documents(session, actor, manager_id, ids, *, sources=None):
         result = []
         for document_id in dict.fromkeys(ids):
-            doc = get_document(session, actor, document_id)
+            doc = get_document(session, actor, document_id, sources=sources)
             if doc.manager_id != manager_id:
                 raise HTTPException(422, "文件不属于当前牌照")
             result.append(doc)
@@ -46,16 +48,18 @@ def register_opening_folder_routes(app, db, user, settings, get_document):
                 "item_count": len(record.manifest_json["items"]),
                 "download_url": f"/opening-folder-exports/{record.id}/download"}
 
-    def result(session, actor, folder):
-        docs = documents(session, actor, folder.manager_id, folder.document_ids)
-        product = session.get(Product, folder.product_id)
-        exports = list(session.scalars(select(OpeningFolderExport).where(
-            OpeningFolderExport.folder_id == folder.id).order_by(OpeningFolderExport.created_at.desc())))
+    def result(session, actor, folder, *, sources=None, exports=None):
+        docs = documents(session, actor, folder.manager_id, folder.document_ids, sources=sources)
+        product = (sources or session).get(Product, folder.product_id)
+        if exports is None:
+            exports = session.scalars(select(OpeningFolderExport).where(
+                OpeningFolderExport.folder_id == folder.id).order_by(OpeningFolderExport.created_at.desc()))
         # Historical exports can contain documents removed from today's selection.
         visible_exports = []
         for record in exports:
             try:
-                documents(session, actor, folder.manager_id, [item["document_id"] for item in record.manifest_json["items"]])
+                documents(session, actor, folder.manager_id,
+                          [item["document_id"] for item in record.manifest_json["items"]], sources=sources)
             except HTTPException as error:
                 if error.status_code in {403, 404}:
                     continue
@@ -70,12 +74,23 @@ def register_opening_folder_routes(app, db, user, settings, get_document):
     @app.get("/api/managers/{manager_id}/opening-folders")
     def list_folders(manager_id: str, session=Depends(db, scope="function"), actor=Depends(user)):
         require(session, actor, manager_id, "archive")
+        folders = list(session.scalars(select(OpeningFolder).where(
+            OpeningFolder.manager_id == manager_id).order_by(OpeningFolder.updated_at.desc(), OpeningFolder.id)))
+        if not folders:
+            return []
+        exports = defaultdict(list)
+        document_ids = {key for folder in folders for key in folder.document_ids}
+        for record in session.scalars(select(OpeningFolderExport).where(
+            OpeningFolderExport.manager_id == manager_id).order_by(OpeningFolderExport.created_at.desc())):
+            exports[record.folder_id].append(record)
+            document_ids.update(item["document_id"] for item in record.manifest_json["items"])
+        sources = DocumentAccessBatch(session, document_ids)
+        sources.load(Product, (folder.product_id for folder in folders))
         rows = []
-        for folder in session.scalars(select(OpeningFolder).where(
-            OpeningFolder.manager_id == manager_id).order_by(OpeningFolder.updated_at.desc(), OpeningFolder.id)):
+        for folder in folders:
             try:
-                access(session, actor, folder.id)
-                rows.append(result(session, actor, folder))
+                require(session, actor, folder.manager_id, "archive", folder.product_id)
+                rows.append(result(session, actor, folder, sources=sources, exports=exports[folder.id]))
             except HTTPException as error:
                 if error.status_code not in {403, 404}:
                     raise

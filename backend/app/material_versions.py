@@ -3,7 +3,7 @@
 from datetime import date
 
 from fastapi import Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 
 from . import schemas as S
 from .db import now
@@ -122,22 +122,39 @@ def ensure_foundation(session, document, actor=None):
     return version
 
 
-def foundation_for_document(session, document):
-    version = session.scalar(
-        select(MaterialVersion).where(MaterialVersion.document_id == document.id)
-    )
-    if not version:
+def foundations_for_documents(session, document_ids):
+    """Return metadata for one authorized page, including versions outside that page."""
+    records = session.execute(
+        select(MaterialVersion, LogicalMaterial, MaterialVersionState)
+        .join(LogicalMaterial, LogicalMaterial.id == MaterialVersion.logical_material_id)
+        .join(MaterialVersionState, MaterialVersionState.version_id == MaterialVersion.id)
+        .where(MaterialVersion.document_id.in_(document_ids))
+    ).all()
+    if not records:
         return {}
-    logical = session.get(LogicalMaterial, version.logical_material_id)
-    state = session.get(MaterialVersionState, version.id)
-    versions = list(
-        session.scalars(
-            select(MaterialVersion)
-            .where(MaterialVersion.logical_material_id == logical.id)
-            .order_by(MaterialVersion.version_no.desc())
-        )
-    )
-    scopes = _scope_rows(session, logical.id)
+    logical_ids = {logical.id for _, logical, _ in records}
+    counts = dict(session.execute(
+        select(MaterialVersion.logical_material_id, func.count())
+        .where(MaterialVersion.logical_material_id.in_(logical_ids))
+        .group_by(MaterialVersion.logical_material_id)
+    ).all())
+    scopes = {}
+    for scope in session.scalars(
+        select(MaterialScope).where(MaterialScope.logical_material_id.in_(logical_ids))
+        .order_by(MaterialScope.scope_type, MaterialScope.scope_id)
+    ):
+        scopes.setdefault(scope.logical_material_id, []).append(scope)
+    return {
+        version.document_id: _foundation(version, logical, state, counts[logical.id], scopes.get(logical.id, []))
+        for version, logical, state in records
+    }
+
+
+def foundation_for_document(session, document):
+    return foundations_for_documents(session, [document.id]).get(document.id, {})
+
+
+def _foundation(version, logical, state, version_count, scopes):
     return {
         "logical_material_id": logical.id,
         "canonical_name": logical.canonical_name,
@@ -153,7 +170,7 @@ def foundation_for_document(session, document):
         "verified_at": state.verified_at,
         "source_type": version.source_type,
         "supersedes_version_id": version.supersedes_version_id,
-        "version_count": len(versions),
+        "version_count": version_count,
         "manager_scope": any(scope.scope_type == "manager" for scope in scopes),
         "logical_product_ids": [scope.scope_id for scope in scopes if scope.scope_type == "product"],
         "logical_investor_ids": [scope.scope_id for scope in scopes if scope.scope_type == "investor"],

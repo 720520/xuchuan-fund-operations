@@ -81,7 +81,11 @@ def test_initial_migration_and_append_only_guards(tmp_path, monkeypatch):
             .scalars()
             .all()
         )
-        assert len(triggers) == 32
+        assert len(triggers) == 42
+        assert {f"{name}_no_{verb}" for name in ("report_plans","report_indices","publication_artifacts")
+                for verb in ("update", "delete")} <= set(triggers)
+        assert {"report_metric_definitions_no_update", "report_metric_definitions_no_delete",
+                "report_metric_events_no_update", "report_metric_events_no_delete"} <= set(triggers)
         assert {"weekly_report_template_versions_no_update", "weekly_report_template_versions_no_delete",
                 "weekly_report_creations_no_update", "weekly_report_creations_no_delete"} <= set(triggers)
         assert {"weekly_report_versions_no_update", "weekly_report_versions_no_delete",
@@ -387,7 +391,7 @@ def test_postgresql_0021_to_position_jobs_preserves_existing_facts(monkeypatch):
         command.upgrade(config, "head")
         command.check(config)
         with engine.connect() as c:
-            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "0033"
+            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "0035"
             assert c.scalar(text("SELECT count(*) FROM position_import_jobs")) == 0
             for table, records in before.items():
                 assert list(c.execute(text(f"SELECT * FROM {table} ORDER BY id")).mappings()) == records

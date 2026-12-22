@@ -43,7 +43,7 @@ def test_freezes_sources_keeps_versions_and_rejects_metric_edits(env):
     assert client.put(path, json={"revision": 2, "content": {**content, "metrics": {"week": 999}}}).status_code == 422
     assert client.put(path, json={"revision": 2, "content": {**content, "hidden_sections": ["information"]}}).status_code == 422
     with app.state.factory.begin() as db:
-        db.execute(text("UPDATE effective_nav SET reversal=1, revision=revision+1 WHERE share_id=:share AND valuation_date='2026-11-27'"), {"share": p["shares"][0]["id"]})
+        db.execute(text("UPDATE effective_nav SET reversal=true, revision=revision+1 WHERE share_id=:share AND valuation_date='2026-11-27'"), {"share": p["shares"][0]["id"]})
     assert client.get(path).json()["source_changed"] is True
     refreshed = client.post(path + "/refresh", json={"revision": 2})
     assert refreshed.status_code == 200, refreshed.text
