@@ -24,11 +24,11 @@ def queries(engine):
         event.remove(engine, 'before_cursor_execute', record)
 
 
-def document(db, manager, *, parent=None, metadata=None, self_cycle=False):
+def document(db, manager, *, parent=None, metadata=None, self_cycle=False, product_id=None):
     key = uuid4().hex
     doc = Document(id=key, manager_id=manager, filename=key + '.xlsx', sha256=key * 2,
                    storage_key=key, size=1, media_type='application/octet-stream',
-                   source='email_attachment', parent_id=parent,
+                   source='email_attachment', parent_id=parent, product_id=product_id,
                    metadata_json={'archive_document_id': key} if self_cycle else metadata or {})
     db.add(doc)
     db.flush()

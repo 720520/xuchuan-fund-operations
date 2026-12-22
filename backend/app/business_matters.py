@@ -16,6 +16,7 @@ from urllib.parse import quote
 from fastapi import Depends, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import delete, false, func, or_, select
+from sqlalchemy.orm import aliased
 
 from . import schemas as S
 from .db import now
@@ -38,6 +39,7 @@ from .models import (
     User,
 )
 from .db import uid
+from .read_batch import DocumentAccessBatch, ReadBatch
 from .security import audit, require, rights
 from .operation_rules import matter_rule_expectations
 from .opening_settings import validate_matter_opening
@@ -238,85 +240,99 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
         item.updated_by = actor.id
         item.updated_at = now()
 
-    def warnings(session, item):
-        result = []
-        if item.external_business_ref:
-            duplicate_ids = list(session.scalars(select(BusinessMatter.id).where(
-                BusinessMatter.manager_id == item.manager_id,
-                BusinessMatter.external_business_ref == item.external_business_ref,
-                BusinessMatter.id != item.id,
-            ).order_by(BusinessMatter.created_at)))
+    def matter_warnings(session, records, *, actor=None):
+        """Look beyond this page for duplicates. Only writes check hidden conflicts."""
+        if not records:
+            return {}
+        manager_id = records[0].manager_id
+        ids = [item.id for item in records]
+        visible = visible_matter_ids(session, actor, manager_id) if actor is not None else None
+        refs = {item.external_business_ref for item in records if item.external_business_ref}
+        by_ref = {}
+        if refs:
+            query = select(BusinessMatter.external_business_ref, BusinessMatter.id).where(
+                BusinessMatter.manager_id == manager_id,
+                BusinessMatter.external_business_ref.in_(refs),
+            )
+            if visible is not None:
+                query = query.where(BusinessMatter.id.in_(visible))
+            for ref, related_id in session.execute(query):
+                by_ref.setdefault(ref, set()).add(related_id)
+
+        link = BusinessMatterDocument
+        other = aliased(BusinessMatterDocument)
+        query = select(link.business_matter_id, other.business_matter_id).join(
+            other, (other.document_id == link.document_id) & (other.manager_id == link.manager_id)
+        ).where(
+            link.manager_id == manager_id, link.business_matter_id.in_(ids),
+            link.evidence_role == "confirmation", other.evidence_role == "confirmation",
+            other.business_matter_id != link.business_matter_id,
+        )
+        if visible is not None:
+            query = query.where(other.business_matter_id.in_(visible))
+        by_confirmation = {}
+        for matter_id, related_id in session.execute(query):
+            by_confirmation.setdefault(matter_id, set()).add(related_id)
+
+        # Keep decimal arithmetic in Python, including a real zero vs. no comparable event.
+        units = {}
+        event_link = BusinessMatterShareEvent
+        for matter_id, delta in session.execute(
+            select(event_link.business_matter_id, InvestorShareEvent.units_delta)
+            .join(InvestorShareEvent, InvestorShareEvent.id == event_link.share_event_id)
+            .where(event_link.manager_id == manager_id, event_link.business_matter_id.in_(ids),
+                   InvestorShareEvent.units_delta.is_not(None))
+        ):
+            units[matter_id] = units.get(matter_id, Decimal("0")) + abs(delta)
+
+        result = {}
+        for item in records:
+            warnings = []
+            duplicate_ids = by_ref.get(item.external_business_ref, set()) - {item.id}
             if duplicate_ids:
-                result.append({
+                warnings.append({
                     "code": "duplicate_external_ref",
                     "message": "外部业务编号已被其他事项使用",
-                    "related_ids": duplicate_ids,
+                    "related_ids": sorted(duplicate_ids),
                 })
-        confirmation_docs = list(session.scalars(select(BusinessMatterDocument.document_id).where(
-            BusinessMatterDocument.business_matter_id == item.id,
-            BusinessMatterDocument.evidence_role == "confirmation",
-        )))
-        if confirmation_docs:
-            duplicate_links = list(session.scalars(select(BusinessMatterDocument).where(
-                BusinessMatterDocument.document_id.in_(confirmation_docs),
-                BusinessMatterDocument.evidence_role == "confirmation",
-                BusinessMatterDocument.business_matter_id != item.id,
-            )))
-            if duplicate_links:
-                result.append({
+            if item.id in by_confirmation:
+                warnings.append({
                     "code": "duplicate_confirmation_document",
                     "message": "确认材料已关联其他业务事项",
-                    "related_ids": sorted({link.business_matter_id for link in duplicate_links}),
+                    "related_ids": sorted(by_confirmation[item.id]),
                 })
-        if (
-            item.requested_amount is not None
-            and item.confirmed_amount is not None
-            and item.requested_amount != item.confirmed_amount
-        ):
-            result.append({"code": "amount_mismatch", "message": "申请金额与确认金额不一致"})
-        linked_events = list(session.scalars(
-            select(InvestorShareEvent)
-            .join(BusinessMatterShareEvent, BusinessMatterShareEvent.share_event_id == InvestorShareEvent.id)
-            .where(BusinessMatterShareEvent.business_matter_id == item.id)
-        ))
-        comparable = [event for event in linked_events if event.units_delta is not None]
-        if item.confirmed_shares is not None and comparable:
-            units = sum((abs(event.units_delta) for event in comparable), Decimal("0"))
-            if units != item.confirmed_shares:
-                result.append({"code": "shares_mismatch", "message": "确认份额与已关联份额流水不一致"})
+            if (item.requested_amount is not None and item.confirmed_amount is not None
+                    and item.requested_amount != item.confirmed_amount):
+                warnings.append({"code": "amount_mismatch", "message": "申请金额与确认金额不一致"})
+            if (item.confirmed_shares is not None and item.id in units
+                    and units[item.id] != item.confirmed_shares):
+                warnings.append({"code": "shares_mismatch", "message": "确认份额与已关联份额流水不一致"})
+            result[item.id] = warnings
         return result
 
-    def result(session, actor, item, *, detail=False):
-        product = session.get(Product, item.product_id)
-        investor = session.get(Investor, item.investor_id)
-        share = session.get(ShareClass, item.share_id) if item.share_id else None
-        visible_warnings = warnings(session, item)
-        for warning in visible_warnings:
-            if "related_ids" in warning:
-                warning["related_ids"] = list(session.scalars(
-                    visible_matter_ids(session, actor, item.manager_id)
-                    .where(BusinessMatter.id.in_(warning["related_ids"]))
-                    .order_by(BusinessMatter.id)
-                ))
-        # A warning whose only related objects are hidden would still disclose
-        # another product's business activity even with its IDs removed.
-        visible_warnings = [warning for warning in visible_warnings
-                            if "related_ids" not in warning or warning["related_ids"]]
-        base = {
+    def summaries(session, actor, records):
+        batch = ReadBatch(session)
+        products = batch.load(Product, (item.product_id for item in records))
+        investors = batch.load(Investor, (item.investor_id for item in records))
+        shares = batch.load(ShareClass, (item.share_id for item in records))
+        warnings = matter_warnings(session, records, actor=actor)
+        return [{
             **row(item),
-            "product_name": product.name if product else "",
-            "investor_name": investor.display_name if investor else "",
-            "share_name": share.name if share else None,
-            "warnings": visible_warnings,
-        }
-        if not detail:
-            return base
+            "product_name": products[item.product_id].name,
+            "investor_name": investors[item.investor_id].display_name,
+            "share_name": shares[item.share_id].name if item.share_id else None,
+            "warnings": warnings[item.id],
+        } for item in records]
+
+    def result(session, actor, item):
+        base = summaries(session, actor, [item])[0]
         documents = list(session.scalars(select(BusinessMatterDocument).where(
             BusinessMatterDocument.business_matter_id == item.id
         ).order_by(BusinessMatterDocument.created_at, BusinessMatterDocument.id)))
+        sources = DocumentAccessBatch(session, (link.document_id for link in documents))
         document_results = []
         for link in documents:
-            document = get_document(session, actor, link.document_id)
+            document = get_document(session, actor, link.document_id, sources=sources)
             document_results.append({
                 **row(link), "filename": document.filename, "size": document.size,
                 "media_type": document.media_type,
@@ -324,11 +340,13 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
         mails = list(session.scalars(select(BusinessMatterMail).where(
             BusinessMatterMail.business_matter_id == item.id
         ).order_by(BusinessMatterMail.created_at, BusinessMatterMail.id)))
+        linked_mails = sources.load(MailItem, (link.mail_item_id for link in mails))
+        sources.load(Document, (mail.document_id for mail in linked_mails.values() if mail))
         mail_results = []
         for link in mails:
-            mail = session.get(MailItem, link.mail_item_id)
+            mail = linked_mails[link.mail_item_id]
             if mail:
-                mail_document = session.get(Document, mail.document_id)
+                mail_document = sources.get(Document, mail.document_id)
                 mail_results.append({
                     **row(link), "subject": mail.title, "sender": mail.sender,
                     "received_at": mail_document.received_at if mail_document else mail.created_at,
@@ -336,9 +354,10 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
         event_links = list(session.scalars(select(BusinessMatterShareEvent).where(
             BusinessMatterShareEvent.business_matter_id == item.id
         ).order_by(BusinessMatterShareEvent.created_at, BusinessMatterShareEvent.id)))
+        events = sources.load(InvestorShareEvent, (link.share_event_id for link in event_links))
         share_events = []
         for link in event_links:
-            event = session.get(InvestorShareEvent, link.share_event_id)
+            event = events[link.share_event_id]
             if event:
                 share_events.append({**row(link), "event": row(event)})
         timeline = list(session.scalars(select(BusinessMatterTimeline).where(
@@ -416,7 +435,7 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
         records = list(session.scalars(statement.order_by(
             BusinessMatter.updated_at.desc(), BusinessMatter.id
         ).offset(offset).limit(limit)))
-        items = [result(session, actor, item) for item in records]
+        items = summaries(session, actor, records)
         return {"items": items, "total": total, "limit": limit, "offset": offset} if paginated else items
 
     @app.post("/api/managers/{manager_id}/business-matters")
@@ -464,11 +483,11 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
             "business_type": item.business_type,
         })
         session.flush()
-        return result(session, actor, item, detail=True)
+        return result(session, actor, item)
 
     @app.get("/api/business-matters/{matter_id}")
     def get_matter(matter_id: str, session=Depends(db, scope="function"), actor=Depends(user)):
-        return result(session, actor, matter(session, actor, matter_id), detail=True)
+        return result(session, actor, matter(session, actor, matter_id))
 
     @app.put("/api/business-matters/{matter_id}")
     def update_matter(
@@ -532,7 +551,7 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
             "changed_fields": sorted(changed), "reason": payload.reason,
         })
         session.flush()
-        return result(session, actor, item, detail=True)
+        return result(session, actor, item)
 
     @app.put("/api/business-matters/{matter_id}/work-status")
     def set_work_status(matter_id: str, payload: S.BusinessWorkStatusUpdate,
@@ -541,8 +560,25 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
         check_revision(item, payload.revision)
         if item.status in TERMINAL_STATUSES:
             raise HTTPException(409, "历史终态业务保持只读")
-        current_warnings = warnings(session, item)
-        if payload.work_status == "completed" and current_warnings and not item.exception_explanation.strip():
+        if payload.work_status == item.work_status:
+            raise HTTPException(422, "跟进状态没有变化")
+        if payload.exception_explanation is not None:
+            if (item.work_status != "pending" or payload.work_status != "completed"
+                    or item.exception_explanation.strip()):
+                raise HTTPException(422, "仅可在办结待跟进记录时补填尚未记录的差异说明")
+            # The explanation and completion share one lock, revision and transaction.
+            changes = {"exception_explanation": {
+                "before": item.exception_explanation, "after": payload.exception_explanation,
+            }}
+            item.exception_explanation = payload.exception_explanation
+            add_timeline(session, item, actor, "fields_updated", {
+                "reason": "办结时补充差异说明", "changes": changes,
+            })
+            audit(session, actor, item.manager_id, "business_matter.updated", item.id, {
+                "changed_fields": list(changes), "reason": "办结时补充差异说明",
+            })
+        if (payload.work_status == "completed" and not item.exception_explanation.strip()
+                and matter_warnings(session, [item])[item.id]):
             raise HTTPException(422, "存在重复或数值差异，请先填写差异说明")
         previous = item.work_status
         item.work_status = payload.work_status
@@ -552,7 +588,7 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
         add_timeline(session, item, actor, "work_status_changed", detail)
         audit(session, actor, item.manager_id, "business_matter.work_status_changed", item.id, detail)
         session.flush()
-        return result(session, actor, item, detail=True)
+        return result(session, actor, item)
 
     @app.post("/api/business-matters/{matter_id}/upload", status_code=201)
     async def upload_matter_document(matter_id: str, file: UploadFile = File(...),
@@ -597,7 +633,7 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
             skipped = MAIN_STATUSES[current_index + 1:target_index]
         elif payload.status not in {"failed", "withdrawn"}:
             raise HTTPException(422, "不支持的目标状态")
-        current_warnings = warnings(session, item)
+        current_warnings = matter_warnings(session, [item])[item.id]
         if payload.status == "completed":
             has_confirmation_document = bool(session.scalar(
                 select(BusinessMatterDocument.id).where(
@@ -634,7 +670,7 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
             "reason": payload.reason,
         })
         session.flush()
-        return result(session, actor, item, detail=True)
+        return result(session, actor, item)
 
     def add_relation(session, actor, item, relation, event_type, detail):
         session.add(relation)
@@ -642,7 +678,7 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
         add_timeline(session, item, actor, event_type, detail)
         audit(session, actor, item.manager_id, f"business_matter.{event_type}", item.id, detail)
         session.flush()
-        return result(session, actor, item, detail=True)
+        return result(session, actor, item)
 
     @app.post("/api/business-matters/{matter_id}/documents")
     def link_document(
@@ -745,7 +781,7 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
         add_timeline(session, item, actor, event_type, detail)
         audit(session, actor, item.manager_id, f"business_matter.{event_type}", item.id, detail)
         session.flush()
-        return result(session, actor, item, detail=True)
+        return result(session, actor, item)
 
     @app.post("/api/business-matters/{matter_id}/{relation_type}/{link_id}/remove")
     def unlink_relation(
@@ -765,7 +801,7 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
     def export_timeline(matter_id: str, session=Depends(db, scope="function"), actor=Depends(user)):
         item = matter(session, actor, matter_id)
         require(session, actor, item.manager_id, "download")
-        detail = result(session, actor, item, detail=True)
+        detail = result(session, actor, item)
         audit(session, actor, item.manager_id, "business_matter.timeline_exported", item.id, {
             "revision": item.revision, "timeline_count": len(detail["timeline"]),
         })
@@ -784,7 +820,7 @@ def register_business_matter_routes(app, db, user, settings, get_document, row):
         item = matter(session, actor, matter_id, lock=True, write=True)
         check_revision(item, payload.revision)
         require(session, actor, item.manager_id, "download")
-        detail = result(session, actor, item, detail=True)
+        detail = result(session, actor, item)
 
         sources = []
         for link in session.scalars(select(BusinessMatterDocument).where(

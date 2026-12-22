@@ -1,3 +1,4 @@
+import { RemoteRecordPicker } from "./components/remote-record-picker";
 import { BusinessOpeningFields } from "./business-opening-fields";
 import { useState, type ReactNode } from "react";
 import { Plus, ShieldCheck, Upload } from "lucide-react";
@@ -35,6 +36,8 @@ export function BusinessMatterForm({
   matter,
   initialProductId,
   initialInvestorId,
+  initialBusinessType,
+  onCreated,
   sourceDocumentId,
   done,
 }: {
@@ -44,22 +47,24 @@ export function BusinessMatterForm({
   matter?: BusinessMatter;
   initialProductId?: string;
   initialInvestorId?: string;
+  initialBusinessType?: BusinessMatter["business_type"];
+  onCreated: (id: string) => void;
   sourceDocumentId?: string;
   done: () => void;
 }) {
   const [selectedProduct, setSelectedProduct] = useState(matter?.product_id || initialProductId || "");
   const [selectedShare, setSelectedShare] = useState(matter?.share_id || "");
-  const [businessType, setBusinessType] = useState(matter?.business_type || "redemption");
+  const [businessType, setBusinessType] = useState(matter?.business_type || initialBusinessType || "redemption");
   const payload = (form: FormData) => ({
     product_id: val(form, "product_id"),
     investor_id: val(form, "investor_id"),
     share_id: val(form, "share_id") || null,
     business_type: val(form, "business_type"),
-    open_date: businessType === "redemption" ? val(form, "open_date") || null : matter?.open_date || null,
-    application_date: businessType === "redemption" ? val(form, "application_date") || null : matter?.application_date || null,
+    open_date: businessType === "redemption" ? val(form, "open_date") || null : matter?.business_type === businessType ? matter.open_date : null,
+    application_date: val(form, "application_date") || null,
     validate_opening_date: val(form, "validate_opening_date") === "true",
     opening_settings_version_id: val(form, "opening_settings_version_id") || null,
-    accepted_date: matter?.accepted_date || null,
+    accepted_date: val(form, "accepted_date") || null,
     confirmation_date: val(form, "confirmation_date") || null,
     payment_date: val(form, "payment_date") || null,
     requested_amount: val(form, "requested_amount") || null,
@@ -78,11 +83,11 @@ export function BusinessMatterForm({
         ? put(`/business-matters/${matter.id}`, {
             ...payload(form), revision: matter.revision, reason: val(form, "reason"),
           })
-        : post(`/managers/${managerId}/business-matters`, {
+        : post<BusinessMatter>(`/managers/${managerId}/business-matters`, {
             ...payload(form),
             source_document_id: sourceDocumentId || null,
             source_document_role: sourceDocumentId ? val(form, "source_document_role") : "other",
-          })}
+          }).then(created => onCreated(created.id))}
     >
       <div className="field-pair">
         <Field label="产品">
@@ -115,6 +120,9 @@ export function BusinessMatterForm({
           </select>
         </Field>
       </div>
+      {businessType !== "redemption" && <Field label="申请日期（选填）">
+        <Input name="application_date" type="date" defaultValue={matter?.application_date || ""} />
+      </Field>}
       {businessType === "redemption" && <BusinessOpeningFields key={`${selectedProduct}:${selectedShare}`} productId={selectedProduct} shareId={selectedShare} applicationDate={matter?.application_date} openDate={matter?.product_id === selectedProduct && (matter.share_id || "") === selectedShare ? matter.open_date : null} editing={Boolean(matter)} />}
       <div className="opening-section-title confirmation-section-title"><ShieldCheck size={18} /><div><h3>确认材料信息</h3><p>收到确认单后补充，尚未收到可留空。</p></div></div>
       <p className="inline-note">按托管确认材料填写已知信息。尚未收到确认书时，可以只保存产品和投资者，其他信息以后补充。</p>
@@ -129,7 +137,10 @@ export function BusinessMatterForm({
           <Field label="业务编号"><Input name="external_business_ref" maxLength={150} defaultValue={matter?.external_business_ref || ""} /></Field>
           <Field label="费用"><Input name="fee_amount" inputMode="decimal" defaultValue={matter?.fee_amount || ""} /></Field>
         </div>
-        <Field label="申请金额"><Input name="requested_amount" inputMode="decimal" defaultValue={matter?.requested_amount || ""} /></Field>
+        <div className="field-pair">
+          <Field label="申请金额"><Input name="requested_amount" inputMode="decimal" defaultValue={matter?.requested_amount || ""} /></Field>
+          <Field label="受理日期"><Input name="accepted_date" type="date" defaultValue={matter?.accepted_date || ""} /></Field>
+        </div>
         <Field label="付款 / 退款日"><Input name="payment_date" type="date" defaultValue={matter?.payment_date || ""} /></Field>
       </details>
       {sourceDocumentId && <Field label="当前资料作为">
@@ -310,6 +321,7 @@ export function ProductForm({
 }
 
 function NavFields({
+  initialProductId, initialShareId,
   products,
   index = 0,
   task,
@@ -318,9 +330,10 @@ function NavFields({
   products: Product[];
   index?: number;
   task?: Task;
+  initialProductId?: string; initialShareId?: string;
   suggestedDate?: string;
 }) {
-  const [selected, setSelected] = useState(task?.product_id || products[0]?.id || "");
+  const [selected, setSelected] = useState(task?.product_id || initialProductId || products[0]?.id || "");
   const product = products.find((p) => p.id === selected),
     prefix = `nav${index}-`;
   return (
@@ -345,7 +358,7 @@ function NavFields({
             name={prefix + "share_id"}
             required
             key={selected}
-            defaultValue={task?.share_id || product?.shares[0]?.id}
+            defaultValue={task?.share_id || (selected === initialProductId && initialShareId) || product?.shares[0]?.id}
           >
             {product?.shares.map((s) => (
               <option key={s.id} value={s.id}>
@@ -396,6 +409,7 @@ function NavFields({
 }
 
 export function NavForm({
+  initialProductId, initialShareId,
   managerId,
   products,
   task,
@@ -405,6 +419,7 @@ export function NavForm({
   managerId: string;
   products: Product[];
   task?: Task;
+  initialProductId?: string; initialShareId?: string;
   suggestedDate?: string;
   done: () => void;
 }) {
@@ -442,7 +457,7 @@ export function NavForm({
         来源显示当前运营账号，无需二次复核。旧记录不修改；出现同日冲突时请到异常中心选定有效版本。
       </p>
       {Array.from({ length: count }, (_, i) => (
-        <NavFields key={i} index={i} products={products} task={task} suggestedDate={suggestedDate} />
+        <NavFields key={i} index={i} initialProductId={initialProductId} initialShareId={initialShareId} products={products} task={task} suggestedDate={suggestedDate} />
       ))}
       {task && (
         <>
@@ -984,6 +999,30 @@ export function MaterialForm({
   );
 }
 
+function InvestorSource({ name, label, managerId, investor, initialId, documents }: {
+  name: string; label: string; managerId: string; investor?: Investor;
+  initialId?: string | null; documents: Doc[];
+}) {
+  // Preserve the existing evidence even before the first page arrives, or when
+  // it is older than that page. Only an explicit change may replace or clear it.
+  type Source = Pick<Doc, "id" | "filename" | "title">;
+  const [replacement, setReplacement] = useState<Source | null>();
+  const original = initialId ? documents.find(doc => doc.id === initialId)
+    || { id: initialId, filename: "已关联原件 · " + initialId.slice(0, 8) } : undefined;
+  const selected = replacement === undefined ? original : replacement || undefined;
+  const path = `/managers/${managerId}/documents?sensitivity=investor_sensitive&file_kind=all`
+    + (investor ? `&investor_id=${encodeURIComponent(investor.id)}` : "");
+  return <div className="form-field">
+    <span>{label}</span>
+    <RemoteRecordPicker<Source> path={path} name={name} label={label} revision={0}
+      initialRecord={selected} onSelect={setReplacement} required={false} format={doc => doc.title || doc.filename} />
+    <div className="row-actions">
+      {selected && <Button type="button" size="sm" variant="ghost" onClick={() => setReplacement(null)}>解除关联</Button>}
+      {replacement !== undefined && <Button type="button" size="sm" variant="ghost" onClick={() => setReplacement(undefined)}>撤销选择</Button>}
+    </div>
+  </div>;
+}
+
 export function InvestorForm({
   managerId,
   investor,
@@ -1000,10 +1039,6 @@ export function InvestorForm({
   const linked = new Set(investor?.product_ids || []);
   const [investorType, setInvestorType] = useState<Investor["investor_type"]>(investor?.investor_type || "individual");
   const [suitabilityClass, setSuitabilityClass] = useState<NonNullable<Investor["suitability_class"]>>(investor?.suitability_class || "unknown");
-  const sourceDocuments = documents.filter((document) =>
-    document.sensitivity === "investor_sensitive" &&
-    (!investor || document.investor_ids?.includes(investor.id)),
-  );
   const nullable = (form: FormData, name: string) => val(form, name) || null;
   return (
     <ActionForm
@@ -1126,12 +1161,8 @@ export function InvestorForm({
       </div>
       <h3 className="form-section-title">字段来源</h3>
       <div className="field-pair">
-        <Field label="基础信息来源原件">
-          <select name="profile_source_document_id" defaultValue={investor?.profile_source_document_id || ""}><option value="">暂未关联</option>{sourceDocuments.map((document) => <option key={document.id} value={document.id}>{document.title || document.filename}</option>)}</select>
-        </Field>
-        <Field label="适当性信息来源原件">
-          <select name="suitability_source_document_id" defaultValue={investor?.suitability_source_document_id || ""}><option value="">暂未关联</option>{sourceDocuments.map((document) => <option key={document.id} value={document.id}>{document.title || document.filename}</option>)}</select>
-        </Field>
+        <InvestorSource name="profile_source_document_id" label="基础信息来源原件" managerId={managerId} investor={investor} initialId={investor?.profile_source_document_id} documents={documents} />
+        <InvestorSource name="suitability_source_document_id" label="适当性信息来源原件" managerId={managerId} investor={investor} initialId={investor?.suitability_source_document_id} documents={documents} />
       </div>
       <Field label="信息来源">
         <select name="source" defaultValue={investor?.source || "manual"}>
@@ -1176,9 +1207,6 @@ export function InvestorBankAccountForm({
   done: () => void;
 }) {
   const linked = new Set(account?.product_ids || []);
-  const sourceDocuments = documents.filter((document) =>
-    document.sensitivity === "investor_sensitive" && document.investor_ids?.includes(investor.id),
-  );
   return (
     <ActionForm
       done={done}
@@ -1215,9 +1243,7 @@ export function InvestorBankAccountForm({
         <Field label="币种"><Input name="currency" required minLength={3} maxLength={10} defaultValue={account?.currency || "CNY"} /></Field>
         <Field label="状态"><select name="status" defaultValue={account?.status || "active"}><option value="active">有效</option><option value="inactive">停用</option></select></Field>
       </div>
-      <Field label="账户证明原件">
-        <select name="source_document_id" defaultValue={account?.source_document_id || ""}><option value="">暂未关联</option>{sourceDocuments.map((document) => <option key={document.id} value={document.id}>{document.title || document.filename}</option>)}</select>
-      </Field>
+      <InvestorSource name="source_document_id" label="账户证明原件" managerId={investor.manager_id} investor={investor} initialId={account?.source_document_id} documents={documents} />
       <Field label="适用产品" hint="不选择表示该账户暂未限定产品">
         <div className="material-product-list">{products.map((product) => <label key={product.id}><input type="checkbox" name="product_ids" value={product.id} defaultChecked={linked.has(product.id)} /><span>{product.name}</span></label>)}</div>
       </Field>

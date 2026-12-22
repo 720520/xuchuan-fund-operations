@@ -40,6 +40,7 @@ export function MailRoutingPanel({
   onChanged: () => void;
   onOpenMail: (mailItemId: string) => void;
 }) {
+  const [opened, setOpened] = useState(false);
   const [localRevision, setLocalRevision] = useState(0);
   const [status, setStatus] = useState("pending");
   const [category, setCategory] = useState("");
@@ -55,7 +56,7 @@ export function MailRoutingPanel({
   const [message, setMessage] = useState("");
   const params = new URLSearchParams({ paginated: "true", status, limit: "200", offset: String(page * 200), q: query });
   if (category) params.set("category", category);
-  const state = useQueryResource<RoutePage>(`${base}/mail-attachment-routes?${params}`, revision + localRevision);
+  const state = useQueryResource<RoutePage>(opened ? `${base}/mail-attachment-routes?${params}` : null, revision + localRevision);
   const searching = query !== search.trim();
   const routes = searching ? [] : state.data?.items || [];
   const selectableRoutes = routes.filter((route) => route.status === "pending" || route.status === "suggested");
@@ -195,10 +196,10 @@ export function MailRoutingPanel({
     });
   }
 
-  return <details className="mail-routing-panel">
+  return <details className="mail-routing-panel" onToggle={event => { if (event.currentTarget.open) setOpened(true); }}>
     <summary>
       <span><strong>附件关联与整理</strong><small>仅在需要关联业务事项或单独整理附件时展开</small></span>
-      <span>{state.data?.total ?? "…"} 份</span>
+      {opened && <span>{state.data?.total ?? "…"} 份</span>}
     </summary>
     <div className="mail-routing-toolbar">
       <select aria-label="附件分流状态" value={status} disabled={busy} onChange={(event) => { setStatus(event.target.value); setPage(0); }}>

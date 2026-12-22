@@ -1,14 +1,14 @@
 import { ProductOpeningCard } from "./product-opening-card";
 import { openingRuleLabel } from "./opening-rule";
 import { useState } from "react";
-import { put, useResource, type Doc, type Product, type ProductOperationRulePayload } from "./api";
+import { put, useResource, type Product, type ProductOperationRulePayload } from "./api";
 import { Button } from "./components/ui/button";
 import { Field } from "./forms";
 import { Input } from "./components/ui/input";
 import { ErrorNote } from "./components/workspace-primitives";
 
 export function ProductOperationCard({ product, isAdmin, revision, onSaved }: {
-  product: Product; managerId: string; documents: Doc[]; canWrite: boolean; isAdmin: boolean; revision: number; onSaved: () => void;
+  product: Product; managerId: string; canWrite: boolean; isAdmin: boolean; revision: number; onSaved: () => void;
 }) {
   const state = useResource<ProductOperationRulePayload>(`/products/${product.id}/operation-rules`, revision);
   const active = state.data?.versions.find(item => item.status === "active");

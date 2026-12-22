@@ -12,6 +12,7 @@ export function SimpleUpload({ managerId, products, investors, initialProductId,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const saving = useRef(false);
+  const nextKey = useRef(0);
   const product = products.find(item => item.id === initialProductId);
   const investor = investors.find(item => item.id === initialInvestorId);
   async function upload(batch: Entry[]) {
@@ -39,7 +40,7 @@ export function SimpleUpload({ managerId, products, investors, initialProductId,
   function choose(files: File[]) {
     if (saving.current) return;
     if (files.length > 100) { setError("每批最多选择 100 个文件"); return; }
-    const batch: Entry[] = files.map(file => ({ key: crypto.randomUUID(), file, status: "waiting", message: "等待保存" }));
+    const batch: Entry[] = files.map(file => ({ key: String(nextKey.current++), file, status: "waiting", message: "等待保存" }));
     setEntries(current => [...current, ...batch]);
     void upload(batch);
   }

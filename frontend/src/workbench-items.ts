@@ -38,7 +38,8 @@ export function workbenchEntries(data: OperationsWorkbench | undefined, tasks: T
   return [...entries.values()].sort((a, b) =>
     Number(b.groups.has("overdue")) - Number(a.groups.has("overdue")) ||
     Number(a.groups.has("waiting_external")) - Number(b.groups.has("waiting_external")) ||
-    (a.date || "9999").localeCompare(b.date || "9999") || a.key.localeCompare(b.key),
+    (a.date || "9999").localeCompare(b.date || "9999") ||
+    (a.item?.due_at || "9999").localeCompare(b.item?.due_at || "9999") || a.key.localeCompare(b.key),
   );
 }
 

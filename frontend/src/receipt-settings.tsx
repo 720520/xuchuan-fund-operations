@@ -11,6 +11,7 @@ export type ReceiptPolicy = {
   last_checked_at: string | null;
   error: string | null;
   calendar: string;
+  calendar_warning?: string | null;
   calendar_error: string | null;
   calendar_sources: Record<string, string>;
   suggested_valuation_date: string | null;
@@ -26,6 +27,7 @@ export function ReceiptSettings({managerId, policy, done}: {
       <p>交易日接收前一交易日净值，15:00 截止；跨交易日未收到时提示核查托管补发。</p>
       <p>最近检查：{policy.last_checked_at ? timestamp(policy.last_checked_at) : "尚未执行"}</p>
       {policy.error && <p className="parse-error">{policy.error}</p>}
+      {policy.calendar_warning && <p className="inline-note">{policy.calendar_warning}</p>}
       {policy.calendar_error && <p className="parse-error">{policy.calendar_error}</p>}
     </div></div>
     <ActionForm label="保存应收设置" done={done} submit={f => put(`/managers/${managerId}/receipt-policy`, {

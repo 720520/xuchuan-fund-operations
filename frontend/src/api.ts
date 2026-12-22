@@ -8,7 +8,7 @@ export function useResource<T>(path: string | null, revision: number) {
     data?: T;
     error?: string;
     loading: boolean;
-  }>({ path, loading: true });
+  }>({ path, loading: Boolean(path) });
   useEffect(() => {
     if (!path) {
       setState({ path, loading: false });
@@ -17,13 +17,15 @@ export function useResource<T>(path: string | null, revision: number) {
     const controller = new AbortController();
     setState((s) => ({ path, data: s.path === path ? s.data : undefined, loading: true }));
     api<T>(path, { signal: controller.signal })
-      .then((data) => setState({ path, data, loading: false }))
+      .then((data) => {
+        if (!controller.signal.aborted) setState({ path, data, loading: false });
+      })
       .catch((e) => {
         if (!controller.signal.aborted) setState({ path, error: e.message, loading: false });
       });
     return () => controller.abort();
   }, [path, revision]);
-  return state.path === path ? state : { path, loading: true };
+  return state.path === path ? state : { path, loading: Boolean(path) };
 }
 
 export type Permission = {
@@ -603,6 +605,8 @@ export type BusinessMatter = {
   business_type: "subscription" | "purchase" | "redemption";
   status: "draft" | "applied" | "accepted" | "confirmed" | "payment_pending" | "completed" | "failed" | "withdrawn";
   work_status: "pending" | "completed" | "cancelled";
+  expected_confirmation_date: string | null;
+  expected_payment_date: string | null;
   open_date: string | null;
   application_date: string | null;
   accepted_date: string | null;

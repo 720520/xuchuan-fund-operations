@@ -1,6 +1,9 @@
 from sqlalchemy import inspect, text
 
 TABLES = (
+    "report_plans", "report_indices", "publication_artifacts",
+    "report_metric_definitions",
+    "report_metric_events",
     "weekly_report_template_versions",
     "weekly_report_creations",
     "weekly_report_versions",

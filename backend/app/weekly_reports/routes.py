@@ -20,6 +20,8 @@ from ..models import Product, Manager
 from ..security import require, audit
 from .models import WeeklyReportDraft as Draft, WeeklyReportVersion as Version, WeeklyReportExport as Export, WeeklyReportCreation as Creation
 from .designer import register_designer_routes
+from .metric_routes import register_metric_routes
+from .metrics import metric_values, validate_bindings
 from .schemas import ReportModel
 from .editor import CreateDraft, SaveDraft, RevisionRequest, observations, initial_content, build_snapshot, apply_editorial, EditorialContent
 
@@ -35,6 +37,8 @@ def render_export(snapshot, destination):
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise HTTPException(503, "导出服务未就绪或超时，草稿已保留；请检查浏览器与字体配置") from exc
     if result.returncode:
+        if "Snapshot too large" in result.stderr or "REPORT_TOO_LONG" in result.stderr:
+            raise HTTPException(422,"报表长度超过渲染限制，请减少重点展示的份额或分批生成")
         if "CANVAS_CONTENT_OVERFLOW" in result.stderr:
             raise HTTPException(422, "画布文字或数据卡片超出边框，请增大元素尺寸或缩小字号后重新导出")
         # Details remain in local server logs, never expose paths or snapshot data to users.
@@ -50,7 +54,10 @@ class BundleRequest(ReportModel):
 
 
 def register_weekly_report_routes(app, db, user, settings, product_query, get_product):
+    from .publication_routes import register_publications
+    register_publications(app, db, user, settings, product_query)
     register_designer_routes(app, db, user, get_product)
+    register_metric_routes(app, db, user, get_product)
     def access(session, actor, draft_id, write=False):
         draft = session.get(Draft, draft_id)
         if not draft:
@@ -67,20 +74,25 @@ def register_weekly_report_routes(app, db, user, settings, product_query, get_pr
         return record
 
     def payload(session, draft, product, record):
-        _, _, fingerprint = observations(session, product, draft.share_id, draft.report_date)
+        _, rows, fingerprint = observations(session, product, draft.share_id, draft.report_date)
+        _, metrics_fingerprint = metric_values(session, product, draft.share_id, draft.report_date, rows)
         return {"id": draft.id, "product_id": draft.product_id, "share_id": draft.share_id,
                 "report_date": draft.report_date, "revision": record.revision, "latest_revision": draft.revision,
                 "content": record.content, "snapshot": record.snapshot, "created_at": record.created_at,
-                "source_changed": fingerprint != record.snapshot["provenance"]["fingerprint"]}
+                "source_changed": fingerprint != record.snapshot["provenance"]["fingerprint"] or metrics_fingerprint != record.snapshot["provenance"].get("metrics_fingerprint")}
 
     @app.get("/api/managers/{manager_id}/weekly-reports")
     def listing(manager_id: str, limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0), actor=Depends(user), session=Depends(db, scope="function")):
         allowed = product_query(session, actor, manager_id).with_only_columns(Product.id)
         conditions = [Draft.manager_id == manager_id, Draft.product_id.in_(allowed)]
-        rows = session.scalars(select(Draft).where(*conditions).order_by(Draft.updated_at.desc(), Draft.id).offset(offset).limit(limit)).all()
+        rows = session.execute(
+            select(Draft, Version.content["title"].as_string())
+            .join(Version, (Version.draft_id == Draft.id) & (Version.revision == Draft.revision))
+            .where(*conditions).order_by(Draft.updated_at.desc(), Draft.id).offset(offset).limit(limit)
+        ).all()
         return {"total": session.scalar(select(func.count()).select_from(Draft).where(*conditions)), "items": [
-            {"id": d.id, "product_id": d.product_id, "title": version(session, d).content["title"],
-             "report_date": d.report_date, "revision": d.revision, "updated_at": d.updated_at} for d in rows]}
+            {"id": d.id, "product_id": d.product_id, "title": title,
+             "report_date": d.report_date, "revision": d.revision, "updated_at": d.updated_at} for d, title in rows]}
 
     @app.post("/api/managers/{manager_id}/weekly-reports", status_code=201)
     def create(manager_id: str, data: CreateDraft, actor=Depends(user), session=Depends(db, scope="function")):
@@ -106,7 +118,7 @@ def register_weekly_report_routes(app, db, user, settings, product_query, get_pr
             return existing
         try:
             with session.begin_nested():
-                content = initial_content(product, session.get(Manager, manager_id), data.template)
+                content = initial_content(product, session.get(Manager, manager_id), data.template, session=session, share_id=data.share_id)
                 if data.canvas:
                     content.layout_mode = 'canvas'; content.canvas = data.canvas
                 snapshot = build_snapshot(session, product, data.share_id, data.report_date.isoformat(), content)
@@ -137,6 +149,7 @@ def register_weekly_report_routes(app, db, user, settings, product_query, get_pr
             select(Version).where(Version.draft_id == draft.id).order_by(Version.revision.desc()).limit(100))]
 
     def save(session, actor, draft, product, expected, content, refresh=False):
+        validate_bindings(session, product.manager_id, content.canvas)
         prior = version(session, draft)
         snapshot = (build_snapshot(session, product, draft.share_id, draft.report_date, content) if refresh else apply_editorial(prior.snapshot, content))
         changed = session.execute(update(Draft).where(Draft.id == draft.id, Draft.revision == expected).values(revision=expected + 1, updated_at=now()))

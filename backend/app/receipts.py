@@ -1,4 +1,5 @@
 """Receipt scheduling and evidence, separate from NAV validity and email delivery."""
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -131,6 +132,7 @@ def reconcile(db, item, at):
         audit(db, None, item.manager_id, "receipt.cancelled", item.id, {"reason": "product_not_expected"})
         return
     candidates = list(db.scalars(select(NavRecord).where(
+        NavRecord.manager_id == item.manager_id,
         NavRecord.share_id == item.share_id,
         NavRecord.valuation_date == item.valuation_date,
     )))
@@ -190,6 +192,21 @@ def check_receipts(db, manager_id, on_date=None, at=None, policy=None):
             if is_trading_day(cursor):
                 days.append((previous_trading_day(cursor), cursor))
             cursor += timedelta(days=1)
+    shares_by_product = defaultdict(list)
+    existing = set()
+    if days and products:
+        for share in db.scalars(select(ShareClass).where(
+            ShareClass.manager_id == manager_id,
+        ).order_by(ShareClass.product_id, ShareClass.id)):
+            shares_by_product[share.product_id].append(share)
+        # Previously scheduled dates include received and cancelled rows. Only
+        # missing pairs need the lock and second existence check in ensure_expectation.
+        existing = set(db.execute(select(
+            ReceiptExpectation.share_id, ReceiptExpectation.valuation_date,
+        ).where(
+            ReceiptExpectation.manager_id == manager_id,
+            ReceiptExpectation.valuation_date.between(days[0][0].isoformat(), days[-1][0].isoformat()),
+        )))
     for valuation_day, due_day in days:
         for product in products:
             if not expected_on(product, valuation_day):
@@ -197,8 +214,9 @@ def check_receipts(db, manager_id, on_date=None, at=None, policy=None):
             # Do not invent missed receipts before the product existed during automatic catch-up.
             if policy and as_local(product.created_at).date() > due_day:
                 continue
-            for share in db.scalars(select(ShareClass).where(ShareClass.product_id == product.id)):
-                ensure_expectation(db, product, share, valuation_day, followup_time)
+            for share in shares_by_product[product.id]:
+                if (share.id, valuation_day.isoformat()) not in existing:
+                    ensure_expectation(db, product, share, valuation_day, followup_time)
     if policy and today >= date.fromisoformat(policy.start_date):
         policy.last_scheduled_date = today.isoformat()
     # Includes unresolved older dates, even after holidays or worker downtime.
@@ -206,7 +224,7 @@ def check_receipts(db, manager_id, on_date=None, at=None, policy=None):
         ReceiptExpectation.manager_id == manager_id, ReceiptExpectation.cancelled.is_(False),
         ReceiptExpectation.received_at.is_(None),
     )))
-    # Also reconcile newly generated already-received dates, to capture late arrivals.
+    # Newly scheduled dates may already have NAV records, including late arrivals.
     for item in items:
         reconcile(db, item, at)
     return len(items)

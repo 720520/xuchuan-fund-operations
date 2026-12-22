@@ -44,7 +44,8 @@ try {
     height: document.querySelector('[data-report-root]').getBoundingClientRect().height,
   }));
   if (checks.canvasOverflow) throw new Error('CANVAS_CONTENT_OVERFLOW');
-  if (!checks.font || checks.overflow || checks.canvasOverflow || checks.height > 24000) throw new Error('Report layout failed validation');
+  if (checks.height > 24000) throw new Error('REPORT_TOO_LONG');
+  if (!checks.font || checks.overflow || checks.canvasOverflow) throw new Error('Report layout failed validation');
   const manifest = { browser: browser.version(), template_version: snapshot.template_version, snapshot_sha256: sha(input), revision: snapshot.saved_revision, checks, files: {}, fonts: {} };
   for (const name of ['Regular', 'Bold']) manifest.fonts[name] = sha(await readFile(resolve(fonts, `ReportSansSC-${name}.woff2`)));
   for (const kind of ['png', 'jpg']) {
@@ -54,7 +55,28 @@ try {
   await page.emulateMedia({ media: 'print' });
   await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   const canvas = snapshot.editorial?.layout_mode === 'canvas' ? snapshot.editorial.canvas : null;
-  if (canvas) await page.addStyleTag({ content: `@page { size: ${canvas.width}px ${canvas.height}px; margin: 0; } body { margin: 0; }` });
+  if (canvas) {
+    const height = canvas.paginate ? 1810 : canvas.height;
+    await page.addStyleTag({ content: `@page { size: ${canvas.width}px ${height}px; margin: 0; } body { margin: 0; }` });
+    if (height < canvas.height) {
+      // Raster exports stay continuous. For print, crop the same frozen DOM into sheets.
+      await page.evaluate(({ height, width, pages }) => {
+        const source = document.querySelector('.wc-page');
+        const sheets = document.createDocumentFragment();
+        for (let i = 0; i < pages; i++) {
+          const sheet = document.createElement('div');
+          Object.assign(sheet.style, {width: width+'px', height: height+'px', position: 'relative',
+            overflow: 'hidden', breakAfter: i + 1 === pages ? 'auto' : 'page'});
+          const copy = source.cloneNode(true);
+          copy.style.position = 'absolute';
+          copy.style.top = (-height*i)+'px';
+          sheet.append(copy);
+          sheets.append(sheet);
+        }
+        document.body.replaceChildren(sheets);
+      }, { height, width: canvas.width, pages: canvas.height / height });
+    }
+  }
   const pdf = await page.pdf({ path: resolve(destination, 'report.pdf'), preferCSSPageSize: true, printBackground: true,
     displayHeaderFooter: !canvas, headerTemplate: '<div></div>', footerTemplate: `<div style="font-size:8px;color:#888;width:100%;text-align:center">DRAFT · V${Number(snapshot.saved_revision)} · <span class="pageNumber"></span> / <span class="totalPages"></span></div>` });
   manifest.files.pdf = { sha256: sha(pdf), size: pdf.length };

@@ -3,7 +3,6 @@ import { ProcessingProgress } from "./components/processing-progress";
 import { ProcessingReviews, type ProcessingReviewSelection } from "./components/processing-reviews";
 import { PositionImportPanel } from "./components/position-import-panel";
 import { BusinessInvestors } from "./components/business-investors";
-import { ArchivePage } from "./pages/ArchivePage";
 import { EvidencePreview } from "./components/evidence-preview";
 import { NavCandidateCard } from "./components/nav-candidate-card";
 import { candidateDocument } from "./nav-evidence";
@@ -12,21 +11,18 @@ import { type ReceiptPolicy } from "./receipt-settings";
 import { availableSections, sectionForView } from "./navigation";
 import { OperationCalendar } from "./operation-calendar";
 import { PositionChangePanel } from "./components/position-change-panel";
-import { ProductDetailPage } from "./pages/ProductDetailPage";
-import { ValuationPanel } from "./components/valuation-panel";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ProductsPage } from "./pages/ProductsPage";
-import { NavPage } from "./pages/NavPage";
 import { ExceptionsPage } from "./pages/ExceptionsPage";
 import { AuditPage } from "./pages/AuditPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SystemUpdatePage } from "./pages/SystemUpdatePage";
-import { ReportCenter } from "./features/weekly-reports/ReportCenter";
-import { MailPage } from "./pages/MailPage";
 import { MailDetailView } from "./components/mail-detail-view";
 import { MailFollowup } from "./components/mail-followup";
 import { MaterialReview } from "./components/material-review";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { HoldingsOverviewPanel } from "./components/holdings-overview";
+import { RemoteRecordPicker } from "./components/remote-record-picker";
 import {
   Activity,
   ArrowRight,
@@ -52,8 +48,6 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { BusinessMatterWorkspace } from "./business-matters";
-import { AccountOpeningWorkspace } from "./account-opening";
 import { Button } from "./components/ui/button";
 import { Empty, ErrorNote, PageTitle, Status } from "./components/workspace-primitives";
 import {
@@ -134,6 +128,15 @@ const sectionIcons = {
   business: BriefcaseBusiness, archive: FolderOpen, settings: Settings2,
 };
 
+const ReportCenter = lazy(() => import("./features/weekly-reports/ReportCenter").then(module => ({ default: module.ReportCenter })));
+const NavPage = lazy(() => import("./pages/NavPage").then(module => ({ default: module.NavPage })));
+const ProductDetailPage = lazy(() => import("./pages/ProductDetailPage").then(module => ({ default: module.ProductDetailPage })));
+const ValuationPanel = lazy(() => import("./components/valuation-panel").then(module => ({ default: module.ValuationPanel })));
+const AccountOpeningWorkspace = lazy(() => import("./account-opening").then(module => ({ default: module.AccountOpeningWorkspace })));
+const MailPage = lazy(() => import("./pages/MailPage").then(module => ({ default: module.MailPage })));
+const BusinessMatterWorkspace = lazy(() => import("./business-matters").then(module => ({ default: module.BusinessMatterWorkspace })));
+const ArchivePage = lazy(() => import("./pages/ArchivePage").then(module => ({ default: module.ArchivePage })));
+
 type Modal =
   | { kind: "processing-review"; selection: ProcessingReviewSelection }
   | { kind: "product"; candidate?: Candidate; documentId?: string }
@@ -141,7 +144,7 @@ type Modal =
   | { kind: "nav"; task?: Task }
   | { kind: "nav-export"; productId?: string }
   | { kind: "upload"; productId?: string; investorId?: string }
-  | { kind: "business-matter"; matter?: BusinessMatter; productId?: string; investorId?: string; documentId?: string }
+  | { kind: "business-matter"; matter?: BusinessMatter; businessType?: BusinessMatter["business_type"]; productId?: string; investorId?: string; documentId?: string }
   | { kind: "document-preview"; document: Doc }
   | { kind: "material-review"; document: Doc }
   | { kind: "mail-followup"; mailItemId: string }
@@ -256,7 +259,7 @@ function Workspace({
   logout: () => Promise<void>;
 }) {
   const [managerId, setManagerId] = useState(me.managers[0]?.id || ""),
-    [view, setView] = useState("overview"),
+    [view, setView] = useState(availableSections(me.managers[0]?.permissions)[0]?.views[0]?.id || "overview"),
     [revision, setRevision] = useState(0),
     [mobile, setMobile] = useState(false),
     [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -280,6 +283,8 @@ function Workspace({
     [period, setPeriod] = useState("all");
   const [uploadBusy, setUploadBusy] = useState(false);
   const [checkDate, setCheckDate] = useState("");
+  const [selectedMatterId, setSelectedMatterId] = useState("");
+  const [openingBatchId, setOpeningBatchId] = useState("");
 
   const manager = me.managers.find((m) => m.id === managerId),
     perm = manager?.permissions;
@@ -293,49 +298,55 @@ function Workspace({
     }
   }, [sidebarCollapsed]);
 
+  // Only load data used by the visible view or an open dialog. The manager
+  // overview has its own permission-scoped snapshot and needs no ledger lists.
+  const dialog = modal?.kind || "";
+  const needsProducts = ["products", "product-detail", "nav", "business", "opening", "upload", "weekly-reports", "settings"].includes(view)
+    || ["task", "mail-followup", "material-review", "share-event", "position-snapshot"].includes(dialog);
+  const needsInvestors = ["business", "upload"].includes(view)
+    || ["business-matter", "mail-followup", "material-review", "share-event", "position-snapshot"].includes(dialog);
+  const withHistory = showHiddenProducts && ["products", "product-detail", "nav"].includes(view);
   const productsState = useResource<Product[]>(
-    base && (perm?.read || perm?.admin)
-      ? base + (perm?.read ? "/products" : "/product-settings")
-      : null,
-    revision,
+    base && needsProducts && (perm?.read || perm?.admin)
+      ? base + (perm?.read ? (withHistory ? "/products?include_hidden=true" : "/products") : "/product-settings")
+      : null, revision,
   );
   const filingsState = useResource<ProductFiling[]>(
-    base && perm?.member ? base + "/product-filings" : null,
-    revision,
+    base && view === "products" && perm?.member ? base + "/product-filings" : null, revision,
   );
-  const allProductsState = useResource<Product[]>(
-    base && perm?.read && showHiddenProducts ? base + "/products?include_hidden=true" : null,
-    revision,
-  );
-  const docsState = useResource<Doc[]>(
-    base && perm?.archive ? base + "/documents" : null,
-    revision,
+  const sourceInvestor = modal?.kind === "investor" || modal?.kind === "bank-account" ? modal.investor : undefined;
+  const docsState = useResource<{ items: Doc[] }>(
+    base && perm?.archive && sourceInvestor
+      ? base + "/documents?paginated=true&sensitivity=investor_sensitive&limit=50&investor_id=" + encodeURIComponent(sourceInvestor.id)
+      : null, revision,
   );
   const productCandidatesState = useResource<{ items: ProductCandidateGroup[] }>(
-    base && perm?.archive ? base + "/product-candidates" : null, revision,
+    base && view === "products" && perm?.archive ? base + "/product-candidates" : null, revision,
   );
-  const tasksState = useResource<Task[]>(base && perm?.member ? base + "/tasks" : null, revision);
+  const tasksState = useResource<Task[]>(
+    base && perm?.member && ["workbench", "exceptions"].includes(view)
+      ? base + (view === "workbench" ? "/tasks?active_only=true" : "/tasks") : null, revision,
+  );
   const workbenchState = useResource<OperationsWorkbench>(
-    base && perm?.read ? base + "/operations-workbench" : null,
-    revision,
+    base && view === "workbench" && perm?.read ? base + "/operations-workbench" : null, revision,
   );
   const auditState = useResource<Audit[]>(
-    base && (perm?.archive || perm?.admin) ? base + "/audit" : null,
-    revision,
+    base && (perm?.archive || perm?.admin) && ["audit", "product-detail"].includes(view)
+      ? base + (view === "audit" ? "/audit" : "/audit?object_id=" + encodeURIComponent(detailProductId)) : null, revision,
   );
   const membersState = useResource<Member[]>(
-    base && perm?.admin ? base + "/members" : null,
-    revision,
+    base && view === "settings" && perm?.admin ? base + "/members" : null, revision,
   );
   const boxesState = useResource<Mailbox[]>(
-    base && (perm?.archive || perm?.admin) ? base + "/mailboxes" : null,
-    revision,
+    base && ["mail", "settings"].includes(view) && (perm?.archive || perm?.admin) ? base + "/mailboxes" : null, revision,
   );
   const investorsState = useResource<Investor[]>(
-    base && perm?.investor_read ? base + "/investors" : null,
-    revision,
+    base && needsInvestors && perm?.investor_read ? base + "/investors" : null, revision,
   );
-  const receiptState = useResource<ReceiptPolicy>(base && perm?.read ? base + "/receipt-policy" : null, revision);
+  const receiptState = useResource<ReceiptPolicy>(
+    base && perm?.read && (["workbench", "exceptions", "nav", "settings"].includes(view) || dialog === "task")
+      ? base + "/receipt-policy" : null, revision,
+  );
   const suggestedDate = receiptState.data?.suggested_valuation_date || "";
   const effectiveCheckDate = checkDate || suggestedDate;
   const summaryState = useResource<{
@@ -344,23 +355,22 @@ function Workspace({
     confirmed: number;
     processed_today: number | null;
     archived: number | null;
-  }>(base && perm?.read && effectiveCheckDate ? base + `/summary?valuation_date=${effectiveCheckDate}` : null, revision);
+  }>(base && view === "workbench" && perm?.read && effectiveCheckDate ? base + `/summary?valuation_date=${effectiveCheckDate}` : null, revision);
   const rulesState = useResource<{ max_nav_change: string | null }>(
-    base ? base + "/rules" : null,
+    base && view === "settings" && perm?.admin ? base + "/rules" : null,
     revision,
   );
   const products = productsState.data || [],
-    displayedProducts = showHiddenProducts ? allProductsState.data || products : products,
     filings = filingsState.data || [],
-    docs = docsState.data || [],
+    docs = docsState.data?.items || [],
     tasks = tasksState.data || [],
     members = membersState.data || [],
     boxes = boxesState.data || [];
   const investors = investorsState.data || [];
-  const p = displayedProducts.find((p) => p.id === selectedProduct) || displayedProducts[0],
+  const p = products.find((p) => p.id === selectedProduct) || products[0],
     share = p?.shares.find((s) => s.id === selectedShare) || p?.shares[0];
   const historyState = useResource<History>(
-    perm?.read && p && share
+    view === "nav" && perm?.read && p && share
       ? `/products/${p.id}/nav?share_id=${encodeURIComponent(share.id)}`
       : null,
     revision,
@@ -373,7 +383,13 @@ function Workspace({
     setFeedback("已保存，业务数据已更新。");
     refresh();
   };
-  useEffect(() => {
+  function switchManager(id: string) {
+    const next = me.managers.find(m => m.id === id);
+    setManagerId(id);
+    setCheckDate("");
+    setSelectedMatterId("");
+    setOpeningBatchId("");
+    setMailTarget(null);
     setSelectedProduct("");
     setSelectedShare("");
     setModal(null);
@@ -383,8 +399,8 @@ function Workspace({
     setDetailProductId("");
     setShowHiddenProducts(false);
     setFeedback("");
-    setView(availableSections(perm)[0]?.views[0]?.id || "overview");
-  }, [managerId]);
+    setView(availableSections(next?.permissions)[0]?.views[0]?.id || "overview");
+  }
   useEffect(() => {
     if (!feedback) return;
     const id = setTimeout(() => setFeedback(""), 6000);
@@ -402,6 +418,8 @@ function Workspace({
     if (v !== view && !window.dispatchEvent(new Event("weekly-report-before-leave", { cancelable: true }))) return;
     setView(v);
     if (v !== "mail") setMailTarget(null);
+    if (v !== "business") setSelectedMatterId("");
+    if (v !== "opening") setOpeningBatchId("");
     setMobile(false);
     setSearch("");
   }
@@ -420,8 +438,8 @@ function Workspace({
     document: group.document, candidate: group.candidate,
     sourceCount: group.source_count, nameVariants: group.name_variants,
   }));
-  function openProduct(product: Product) {
-    setDetailProductId(product.id);
+  function openProductId(id: string) {
+    setDetailProductId(id);
     setDetailReturnView(view);
     go("product-detail");
   }
@@ -430,7 +448,7 @@ function Workspace({
     setSelectedShare(shareId || "");
     go("nav");
   }
-  const detailProduct = displayedProducts.find(product => product.id === detailProductId);
+  const detailProduct = products.find(product => product.id === detailProductId);
   const allSeries = history?.series || [];
   const cutoff =
     period === "all"
@@ -478,7 +496,7 @@ function Workspace({
             <select
               aria-label="切换管理人"
               value={managerId}
-              onChange={(e) => { if (window.dispatchEvent(new Event("weekly-report-before-leave", { cancelable: true }))) setManagerId(e.target.value); }}
+              onChange={(e) => { if (window.dispatchEvent(new Event("weekly-report-before-leave", { cancelable: true }))) switchManager(e.target.value); }}
             >
               {me.managers.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -604,36 +622,39 @@ function Workspace({
               {sectionViews.length > 1 && <nav className="view-tabs workspace-section-tabs" aria-label={`${activeSection?.label}分区`}>
                 {sectionViews.map(item => <button key={item.id} className={view === item.id || (view === "product-detail" && item.id === "products") ? "current" : ""} aria-current={view === item.id || (view === "product-detail" && item.id === "products") ? "page" : undefined} onClick={() => go(item.id)}>{item.label}</button>)}
               </nav>}
-              <ErrorNote error={productsState.error} />
-              {view === "overview" && (
+              <ErrorNote error={[productsState.error, filingsState.error, productCandidatesState.error,
+                view === "product-detail" && auditState.error, view !== "business" && investorsState.error,
+                membersState.error, rulesState.error].filter(Boolean).join("；")} />
+              <Suspense fallback={<p role="status">正在加载页面…</p>}>
+              {view === "overview" && perm?.read && <HoldingsOverviewPanel managerId={managerId} revision={revision} />}
+              {view === "workbench" && (
                 <OverviewPage
                   key={managerId} managerId={managerId} revision={revision}
                   canWrite={Boolean(perm?.write)}
                   loading={workbenchState.loading || tasksState.loading} tasks={tasks}
                   summary={summaryState.data} effectiveCheckDate={effectiveCheckDate}
-                  progressError={summaryState.error || receiptState.error || receiptState.data?.calendar_error || undefined}
+                  progressError={summaryState.error || receiptState.error || receiptState.data?.error || receiptState.data?.calendar_error || undefined}
+                  calendarWarning={receiptState.data?.calendar_warning}
                   workbench={workbenchState.data} workbenchError={[workbenchState.error, tasksState.error].filter(Boolean).join("；")} onWorkbenchSaved={refresh}
                   onOpenWorkbench={item => {
                     if (item.target_type === "product" && item.target_id) {
-                      const product = products.find(value => value.id === item.target_id);
-                      if (product) openProduct(product);
+                      openProductId(item.target_id);
                     } else if (item.target_type === "mail") { if (item.target_id) setModal({ kind: "mail-followup", mailItemId: item.target_id }); else go("mail"); }
-                    else if (item.target_type === "opening_batch") go("opening");
+                    else if (item.target_type === "opening_batch") { setOpeningBatchId(item.target_id || ""); go("opening"); }
                     else if (item.target_type === "business") go("business");
                     else go("upload");
                   }}
                   onUpload={() => setModal({ kind: "upload" })}
                   onCheckDate={setCheckDate} onProducts={() => go("products")}
-                  onMore={group => go(group === "missing_materials" ? "opening" : group === "pending_mail" ? "mail" : "calendar")}
                   onOpenTask={task => setModal({ kind: "task", task })}
                 />
               )}
               {view === "calendar" && <>
                 <PageTitle title="运营日历" eyebrow="OPERATIONS CALENDAR" text="按月查看运营事项和产品开放安排。" />
-                <OperationCalendar managerId={managerId} revision={revision} products={products} onProduct={openProduct} />
+                <OperationCalendar managerId={managerId} revision={revision} onProduct={openProductId} />
               </>}
               {view === "product-detail" && (detailProduct ? <ProductDetailPage key={detailProduct.id}
-                product={detailProduct} managerId={manager.id} managerName={manager.name} isAdmin={Boolean(perm?.admin)} canArchive={Boolean(perm?.archive)} canWrite={Boolean(perm?.write)} documents={docs} revision={revision}
+                product={detailProduct} managerId={manager.id} managerName={manager.name} isAdmin={Boolean(perm?.admin)} canArchive={Boolean(perm?.archive)} canWrite={Boolean(perm?.write)} revision={revision}
                 audits={auditState.data || []} onBack={() => go(detailReturnView)} onSaved={refresh}
                 canReadInvestors={Boolean(perm?.investor_read)} canDownload={Boolean(perm?.download)} onOpenMail={openOriginalMail}
                 canManageBusiness={Boolean(perm?.investor_write)}
@@ -652,7 +673,7 @@ function Workspace({
                   loading={productsState.loading}
                   pendingProducts={pendingProducts}
                   filings={filings}
-                  products={displayedProducts}
+                  products={products}
                   search={search}
                   showHidden={showHiddenProducts}
                   onSearch={setSearch}
@@ -661,7 +682,7 @@ function Workspace({
                   onCreateProduct={() => setModal({ kind: "product" })}
                   onConfirmCandidate={(candidate, documentId) => setModal({ kind: "product", candidate, documentId })}
                   onCompleteFiling={(id) => void action(() => post(`/product-filings/${id}/complete`))}
-                  onSelect={openProduct}
+                  onSelect={product => openProductId(product.id)}
                   onViewMaterials={(product) => {
                     setMaterialProduct(product.id);
                     setMaterialInvestor("");
@@ -680,12 +701,14 @@ function Workspace({
                   investors={investors}
                   canWrite={Boolean(perm?.investor_write)}
                   canDownload={Boolean(perm?.download)}
-                  onCreate={() => setModal({ kind: "business-matter" })}
+                  selectedId={selectedMatterId} onSelect={setSelectedMatterId}
+                  onCreate={(productId, investorId, businessType) => setModal({ kind: "business-matter", productId, investorId, businessType })}
                   onEdit={(matter) => setModal({ kind: "business-matter", matter })}
                   onChanged={refresh}
                 />
                 <BusinessInvestors managerId={managerId} investors={investors} products={products} revision={revision}
                   error={investorsState.error} canWrite={Boolean(perm?.investor_write)} canDownload={Boolean(perm?.download)}
+                  onBusiness={investor => setModal({ kind: "business-matter", investorId: investor.id })}
                   onEdit={investor => setModal({ kind: "investor", investor })}
                   onAccount={(investor, account) => setModal({ kind: "bank-account", investor, account })}
                   onUpload={investor => setModal({ kind: "upload", investorId: investor.id })}
@@ -695,6 +718,7 @@ function Workspace({
               )}
               {view === "opening" && (
                 <AccountOpeningWorkspace
+                  initialBatchId={openingBatchId} revision={revision}
                   key={managerId}
                   managerId={managerId}
                   products={products}
@@ -733,7 +757,6 @@ function Workspace({
                   base={base}
                   mailboxes={boxes}
                   mailboxesError={boxesState.error}
-                  documentsError={[docsState.error, productCandidatesState.error].filter(Boolean).join("；")}
                   revision={revision}
                   canWrite={Boolean(perm?.write)}
                   canManageShares={Boolean(perm?.investor_write)}
@@ -851,6 +874,7 @@ function Workspace({
                   }}
                 />
               )}
+              </Suspense>
             </>
           )}
           <footer className="live-footer">
@@ -959,7 +983,7 @@ function Workspace({
             <ProductForm managerId={managerId} filing done={done} />
           )}
           {modal?.kind === "nav" && (
-            <NavForm managerId={managerId} products={products} task={modal.task} suggestedDate={suggestedDate} done={done} />
+            <NavForm initialProductId={p?.id} initialShareId={share?.id} managerId={managerId} products={products} task={modal.task} suggestedDate={suggestedDate} done={done} />
           )}
           {modal?.kind === "nav-export" && (
             <NavExportForm
@@ -994,9 +1018,12 @@ function Workspace({
               initialProductId={modal.productId}
               initialInvestorId={modal.investorId}
               sourceDocumentId={modal.documentId}
+              initialBusinessType={modal.businessType}
+              onCreated={id => { setSelectedMatterId(id); go("business"); }}
               done={done}
             />
           )}
+          {docsState.error && <ErrorNote error={docsState.error} />}
           {modal?.kind === "investor" && (
             <InvestorForm managerId={managerId} investor={modal.investor} products={products} documents={docs} done={done} />
           )}
@@ -1276,11 +1303,11 @@ function Workspace({
             </ActionForm>
           )}
           {modal?.kind === "task" && manager && (
+            <Suspense fallback={<p role="status">正在加载核对材料…</p>}>
             <TaskDetail
               key={modal.task.id + modal.task.revision}
               task={tasks.find((t) => t.id === modal.task.id && t.revision >= modal.task.revision) || modal.task}
               manager={manager}
-              documents={docs}
               done={done}
               products={products}
               suggestedDate={suggestedDate}
@@ -1291,6 +1318,7 @@ function Workspace({
               }
               onConfirmCandidate={(candidate, documentId) => setModal({ kind: "product", candidate, documentId })}
             />
+            </Suspense>
           )}
         </DialogContent>
       </Dialog>
@@ -1307,10 +1335,8 @@ function TaskDetail({
   onUpload,
   onOpenMail,
   onMailDisposition,
-  documents,
   onConfirmCandidate,
 }: {
-  documents: Doc[];
   task: Task;
   manager: Manager;
   done: () => void;
@@ -1324,7 +1350,7 @@ function TaskDetail({
   const [editing, setEditing] = useState(false);
   const evidence = task.candidates.flatMap(candidate => candidate.evidence || []);
   const sourceIds = [...new Set([task.payload.document_id, ...task.candidates.map(candidate => candidate.document_id), ...evidence.map(source => source.document_id)].filter((id): id is string => Boolean(id)))];
-  const sourceDocuments = sourceIds.map(id => ({ id, filename: evidence.find(source => source.document_id === id)?.filename || (task.source_document?.id === id ? task.source_document.filename : null) || documents.find(document => document.id === id)?.filename || "来源材料" }));
+  const sourceDocuments = sourceIds.map(id => ({ id, filename: evidence.find(source => source.document_id === id)?.filename || (task.source_document?.id === id ? task.source_document.filename : null) || "来源材料" }));
   const [previewDocument, setPreviewDocument] = useState("");
   const isNavReview = ["parse", "validation", "conflict"].includes(task.kind);
   const isValuationReview = task.material_kind === "valuation";
@@ -1534,8 +1560,10 @@ function TaskDetail({
                 <Field label="补发操作说明"><textarea name="reason" required maxLength={2000} placeholder="记录已完成的托管平台操作或回执信息" /></Field>
                 <p className="inline-note">只记录你已完成的补发操作，不会替你发送邮件，也不会关闭缺件。</p>
               </ActionForm>}
-              {manager.permissions.archive && <ActionForm label="确认对应净值材料已收到" done={done} disabled={!documents.some(d => !d.filename.toLowerCase().endsWith(".eml"))} submit={f => post(`/tasks/${task.id}/material-received`, {revision: task.revision, document_id: val(f, "document_id"), reason: val(f, "reason")})}>
-                <Field label="已核对的净值附件"><select name="document_id" required defaultValue=""><option value="" disabled>请选择归档附件</option>{documents.filter(d => !d.filename.toLowerCase().endsWith(".eml") && (!d.product_id || d.product_id === task.product_id)).map(d => <option key={d.id} value={d.id}>{d.filename} · {timestamp(d.received_at)}</option>)}</select></Field>
+              {manager.permissions.archive && <ActionForm label="确认对应净值材料已收到" done={done} submit={f => post(`/tasks/${task.id}/material-received`, {revision: task.revision, document_id: val(f, "document_id"), reason: val(f, "reason")})}>
+                <RemoteRecordPicker<Doc> path={`/managers/${manager.id}/documents?receipt_product_id=${encodeURIComponent(task.product_id || "")}`}
+                  label="已核对的净值附件" name="document_id" revision={task.revision}
+                  format={d => `${d.filename} · ${timestamp(d.received_at)}`} />
                 <Field label="材料对应关系说明"><textarea name="reason" required maxLength={2000} placeholder="确认材料对应本事项的产品、份额和估值日" /></Field>
                 <p className="inline-note">适用于原件已到但解析未成功；仅解除缺件，不自动确认净值，不关闭解析异常。</p>
               </ActionForm>}

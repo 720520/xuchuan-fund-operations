@@ -1,14 +1,40 @@
 import type { EditorialContent } from './types';
-export type NodeKind = 'text' | 'shape' | 'image' | 'metric' | 'chart';
-export const bindings = { unit_nav: '单位净值', accumulated_nav: '累计净值', annualized: '年化收益率', sharpe: '夏普比率', product_name: '产品名称', report_date: '报告日期', product_code: '产品代码', share_label: '报告份额', inception_date: '成立日期', manager_name: '管理机构', strategy_text: '策略介绍', terms_text: '产品要素' };
+export type NodeKind = 'text' | 'shape' | 'image' | 'metric' | 'chart' | 'table';
+export const bindings: Record<string, string> = { mtd:'本月以来',qtd:'本季以来',month:'近一月收益率',calmar:'卡玛比率',volatility:'年化波动率',unit_nav: '单位净值', accumulated_nav: '累计净值', annualized: '年化收益率', sharpe: '夏普比率', product_name: '产品名称', report_date: '报告日期', product_code: '产品代码', share_label: '报告份额', inception_date: '成立日期', manager_name: '管理机构', strategy_text: '策略介绍', terms_text: '产品要素', net_assets: '资产净值', total_shares: '总份额', week: '近一周收益率', three_months: '近三月收益率', six_months: '近半年收益率', ytd: '今年以来收益率', one_year: '近一年收益率', since: '成立以来收益率', drawdown_ytd: '今年以来最大回撤', drawdown_since: '成立以来最大回撤' };
 export type CanvasNode = {
   id: string; kind: NodeKind; x: number; y: number; width: number; height: number;
   text: string; binding: keyof typeof bindings; src: string; font_size: number; bold: boolean;
   align: 'left' | 'center' | 'right'; color: string; fill: string; transparent: boolean;
   border_color: string; border_width: number; radius: number; locked: boolean;
-  show_label?: boolean;
+  show_label?: boolean; hidden?: boolean;
+  shape?: 'rect'|'slant'|'triangle'|'trapezoid'|'line'; line_height?: number|null;
+  letter_spacing?: number; line_width?: number; tick_count?: number|null; table?:GridTable|null;
 };
-export type CanvasLayout = { version: 1; width: 1280; height: 1810; background: string; show_source_footer?: boolean; nodes: CanvasNode[] };
+export type GridCell={text?:string;binding?:string|null;colspan?:number;rowspan?:number;places?:number|null;grouped?:boolean};
+export type GridTable={cells:GridCell[][];widths:number[];heights:number[];header:boolean;striped:boolean;header_fill:string;stripe_fill:string};
+export function newGrid():GridTable {
+  return {cells:[[{text:'产品名称'},{text:'单位净值'},{text:'累计净值'},{text:'近一周'}],
+      [{binding:'product_name'},{binding:'unit_nav'},{binding:'accumulated_nav'},{binding:'week'}]],
+      widths:[250,100,100,100],heights:[50,60],header:true,striped:true,header_fill:'#406fc1',stripe_fill:'#eff4fb'}
+}
+export function coveredCells(grid:GridTable) {
+  const covered=new Set<string>()
+  grid.cells.forEach((row,i)=>row.forEach((cell,j)=>{
+    for(let r=i;r<i+(cell.rowspan||1);r++)for(let c=j;c<j+(cell.colspan||1);c++){
+      if(r!==i||c!==j)covered.add(r+'-'+c)
+    }
+  }))
+  return covered;
+}
+export function pageCopy(layout:CanvasLayout,page:number):CanvasLayout|null {
+  if(layout.height%1810!==0 || layout.height>=9050)return null;
+  const copies=layout.nodes.filter(n=>n.y>=page*1810&&n.y<(page+1)*1810)
+    .map(n=>({...n,id:createReportId(),y:layout.height+n.y-page*1810}))
+  const next={...layout,height:layout.height+1810,paginate:true,nodes:[...layout.nodes,...copies]};
+  if(next.nodes.length>60||copies.some(n=>n.y+n.height>canvasContentHeight(next)))return null;
+  return next
+}
+export type CanvasLayout = { version: 1; width: 1280; height: number; paginate?: boolean; background: string; show_source_footer?: boolean; nodes: CanvasNode[] };
 export function canvasContentHeight(layout: CanvasLayout): number {
   return layout.height - (layout.show_source_footer !== false ? 110 : 0);
 }
@@ -26,7 +52,7 @@ export function makeNode(kind: NodeKind, patch: Partial<CanvasNode> = {}): Canva
   return { id: patch.id ?? createReportId(), kind, x: 80, y: 320, width: kind === 'chart' ? 1000 : 360, height: kind === 'chart' ? 460 : 110,
     text: kind === 'text' ? '双击编辑文字' : kind === 'chart' ? '累计净值' : '', binding: 'unit_nav', src: '', font_size: 24,
     show_label: true, bold: false, align: 'left', color: '#263344', fill: kind === 'shape' ? '#3f70ba' : '#ffffff', transparent: kind !== 'shape',
-    border_color: '#dce3ec', border_width: 0, radius: 0, locked: false, ...patch };
+    border_color: '#dce3ec', border_width: 0, radius: 0, locked: false, ...(kind==='table'?{width:1120,height:155,font_size:21,table:newGrid(),align:'center' as const}:{}), ...patch };
 }
 export function fitNode(node: CanvasNode, patch: Partial<CanvasNode>, contentHeight = 1700): CanvasNode {
   const n = { ...node, ...patch };

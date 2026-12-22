@@ -11,6 +11,8 @@ from sqlalchemy import select
 
 from .schemas import ReportModel
 from .canvas import CanvasLayout
+from .performance import calculate
+from .metrics import metric_values, validate_bindings
 from ..models import EffectiveNav, NavRecord, ShareClass, Manager
 
 Section = Literal["information", "performance", "monthly", "chart", "strategy", "terms"]
@@ -82,16 +84,31 @@ def observations(session, product, share_id, report_date):
     return share, rows, fingerprint
 
 
-def initial_content(product, manager, template):
+def initial_content(product, manager, template, *, session=None, share_id=None):
+    if session is not None:
+        from .policy import current_plan
+        plan = current_plan(session, product.manager_id)
+        profile = next((p for p in plan.profiles if p.share_id == share_id and p.product_id == product.id), None)
+        if profile:
+            rows=[("管理机构",manager.name,"托管机构",profile.custodian or product.custodian_name),
+                  ("风险等级",profile.risk,"开放日",profile.opening),
+                  ("存续期限",profile.term,"锁定期",profile.lock),
+                  ("基金承担费率",profile.fees,"投资者承担费率",profile.investor_fees),
+                  ("业绩报酬",profile.incentive,"投资范围",profile.universe)]
+            return EditorialContent(title=product.name,template=template,
+                strategy_text=profile.strategy or product.strategy or "",feature_text=profile.positioning,
+                terms=[EditableTerm(left_label=a,left_value=b or "待补充",right_label=c,right_value=d or "待补充")
+                       for a,b,c,d in rows])
     return EditorialContent(title=product.name, template=template, strategy_text=product.strategy or "",
         terms=[EditableTerm(left_label="管理机构", left_value=manager.name, right_label="托管机构", right_value=product.custodian_name or "待补充")])
 
 
-def build_snapshot(session, product, share_id, report_date, content):
+def build_snapshot(session, product, share_id, report_date, content, *, plan=None):
     share, rows, fingerprint = observations(session, product, share_id, report_date)
     valid = [(r, rev) for r, rev, reversal in rows if not reversal and not r.validation and Decimal(r.unit_nav) > 0]
     last = valid[-1][0] if valid else None
-    warnings = ["收益口径、分红/复权与基准未核定；本报告仅供内部核对。"]
+    result = calculate(session, product, share_id, report_date, rows, plan)
+    warnings = result.get("problems", [result.get("issue", "未设置收益口径，收益指标待核定。")])
     if not last:
         warnings.append("所选份额在截止日前没有可用净值。")
     elif last.valuation_date != report_date:
@@ -100,13 +117,11 @@ def build_snapshot(session, product, share_id, report_date, content):
         warnings.append("存在撤销或校验异常净值；曲线保留断点，须在净值页核对。")
     if not product.established_on:
         warnings.append("产品成立日期未补齐。")
-    metrics = {key: unavailable() for key in ["week", "three_months", "six_months", "ytd", "one_year", "since", "drawdown_ytd", "drawdown_since", "annualized", "sharpe"]}
-    def raw_value(v):
-        if v is None or not Decimal(v).is_finite() or Decimal(v) <= 0:
-            return unavailable("来源未提供有效数值")
-        return {"raw": str(v), "display": f"{Decimal(v):.4f}", "status": "observed"}
-    metrics["unit_nav"] = raw_value(last.unit_nav if last else None)
-    metrics["accumulated_nav"] = raw_value(last.accumulated_nav if last else None)
+    validate_bindings(session, product.manager_id, content.canvas)
+    metrics, metrics_fingerprint = metric_values(session, product, share_id, report_date, rows, result=result)
+    for key, metric in metrics.items():
+        if key.startswith('custom_') and metric['review_status'] != 'verified':
+            warnings.append(f"{metric['label']}：{metric['reason']}")
     points = [{"date": r.valuation_date, "value": (str(r.accumulated_nav) if not rev and not r.validation and r.unit_nav > 0 and r.accumulated_nav and r.accumulated_nav > 0 else None)} for r, _, rev in rows]
     if not any(p["value"] for p in points):
         warnings.append("累计净值来源不足，暂不绘制曲线。")
@@ -117,12 +132,14 @@ def build_snapshot(session, product, share_id, report_date, content):
                     "inception_date": product.established_on or "待补充", "strategy": product.strategy or "待补充"},
         "report_date": report_date, "nav_date": last.valuation_date if last else None,
         "notice": "内部核对草稿 · 收益指标及产品文案未经核定，不作为正式业绩材料。",
-        "metrics": metrics, "benchmark": {key: unavailable("基准未绑定") for key in ["week", "three_months", "six_months", "ytd", "one_year", "since", "drawdown_ytd", "drawdown_since"]},
-        "chart_title": "累计净值 · 已存档来源", "chart_points": points, "monthly": [],
+        "metrics": metrics, "benchmark": result.get("benchmark") or {key: unavailable("基准未绑定") for key in ["week", "three_months", "six_months", "ytd", "one_year", "since", "drawdown_ytd", "drawdown_since"]},
+        "chart_title": "累计净值 · 已存档来源", "chart_points": points, "monthly": result.get("monthly", []),
+        "benchmark_name": result.get("benchmark_name", ""), "comparison": result.get("comparison", []),
+        "excess": result.get("excess", {}), "method": result.get("source"),
         "strategy_text": content.strategy_text, "feature_text": content.feature_text,
         "terms": [t.model_dump() for t in content.terms], "editorial": content.model_dump(),
         "warnings": warnings, "provenance": {"series": "effective_nav", "fingerprint": fingerprint,
-            "product_id": product.id, "share_id": share_id, "source_count": str(len(rows))},
+            "product_id": product.id, "share_id": share_id, "source_count": str(len(rows)), "metrics_fingerprint": metrics_fingerprint},
         "sources": [{"date": r.valuation_date, "record_id": r.id, "document_id": r.document_id,
                      "revision": rev, "reversal": reverse, "validation": r.validation} for r, rev, reverse in rows],
     }

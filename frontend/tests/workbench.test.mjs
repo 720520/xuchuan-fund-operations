@@ -34,7 +34,8 @@ test('future filter respects seven-day bounds and combines with type filters', (
 test('six sections retain all existing views for administrators', () => {
   const sections = availableSections({ read: true, admin: true, archive: true, member: true, investor_read: true });
   assert.equal(sections.length, 6);
-  assert.equal(sections.flatMap(s => s.views).length, 13);
+  assert.equal(sections.flatMap(s => s.views).length, 14);
+  assert.equal(sectionForView("workbench").id, "work");
   assert.equal(sectionForView('weekly-reports').id, 'products');
   assert.equal(sectionForView('system-update').id, 'settings');
   assert.ok(sections.flatMap(s => s.views).some(v => v.id === 'system-update'));
@@ -49,4 +50,11 @@ test('archive readers retain audit and opening access without admin or investor 
   assert.deepEqual(sections.find(s => s.id === 'business').views.map(v => v.id), ['opening']);
   assert.ok(!sections.flatMap(s => s.views).some(v => v.id === 'exceptions'));
   assert.deepEqual(availableSections({ read: true }).map(s => s.id), ['work', 'products']);
+});
+
+test('same-day reminders keep local deadline order before untimed entries', () => {
+  const early = item('z', today, { due_at: today + 'T09:30+08:00' });
+  const later = item('a', today, { due_at: today + 'T15:00+08:00' });
+  const entries = workbenchEntries(data({ today: [later, item('b', today), early] }), [], today);
+  assert.deepEqual(entries.map(e => e.item.id), ['z', 'a', 'b']);
 });

@@ -1,3 +1,4 @@
+import { PublicationDocument } from "./PublicationDocument";
 import { CanvasDocument } from "./CanvasDocument";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 import { Children, isValidElement, useSyncExternalStore } from "react";
@@ -54,6 +55,7 @@ function NavChart({ report }: { report: PreviewSnapshot }) {
 }
 
 export function ReportDocument({ report }: { report: PreviewSnapshot }) {
+  if (report.publication) return <PublicationDocument edition={report.publication} day={report.report_date} />;
   if (report.editorial?.layout_mode === "canvas" && report.editorial.canvas) return <CanvasDocument layout={report.editorial.canvas} report={report} />;
   const p = report.product;
   const demo = report.data_status === "layout_demo";
@@ -78,13 +80,13 @@ export function ReportDocument({ report }: { report: PreviewSnapshot }) {
         <SectionTitle number="02" note={demo ? "单位：% · 演示指标" : "收益口径未核定"}>收益指标</SectionTitle>
         <table className="performance-table"><colgroup><col style={{ width: "17%" }} />{performanceColumns.map(([key], i) => <col key={key} style={{ width: i > 5 ? "12.5%" : "9.666%" }} />)}</colgroup><thead><tr><th>收益区间</th>{performanceColumns.map(([key, label]) => <th key={key}>{label}</th>)}</tr></thead>
           <tbody><tr><th>{p.short_name}<small>{demo ? "合成数据" : "待核定"}</small></th>{performanceColumns.map(([key]) => <td key={key}><Value value={report.metrics[key]} /></td>)}</tr>
-            <tr><th>参考基准<small>{demo ? "非实际指数" : "未绑定"}</small></th>{performanceColumns.map(([key]) => <td key={key}><Value value={report.benchmark[key]} /></td>)}</tr></tbody></table>
-        <p className="table-note">{demo ? "收益数字与曲线均为排版测试数据，不代表该产品或任何基准的真实表现。" : "净值变动不直接等同投资收益；分红、基准与计算口径核定后提供收益指标。"}</p>
+            <tr><th>参考基准<small>{demo ? "非实际指数" : report.benchmark_name || "未绑定"}</small></th>{performanceColumns.map(([key]) => <td key={key}><Value value={report.benchmark[key]} /></td>)}</tr></tbody></table>
+        <p className="table-note">{demo ? "收益数字与曲线均为排版测试数据，不代表该产品或任何基准的真实表现。" : report.method ? report.method.basis + " · " + report.method.frequency : "收益口径待核定，请先设置份额业绩资料。"}</p>
       </section>
       {report.template === "monthly" && <section data-section="monthly" className="report-section monthly-section">
         <div className="monthly-heading"><h3>月度收益</h3><span>{demo ? "演示数据" : "待接入核定月收益"} · 截至 {(report.nav_date || report.report_date).slice(5).replace("-", "/")}</span></div>
         <table className="monthly-table"><thead><tr><th>年度</th>{Array.from({ length: 12 }, (_, i) => <th key={i}>{i + 1}月</th>)}<th>合计</th></tr></thead><tbody>{report.monthly.map(row => <tr key={row.year}><th>{row.year}</th>{row.months.map((m, i) => <td key={i} className={m?.raw && Number(m.raw) < 0 ? "negative-month" : ""}>{m ? <Value value={m} /> : "—"}</td>)}<td className="year-total"><Value value={row.total} /></td></tr>)}</tbody></table>
-        <p className="table-note">{demo ? "合计使用未舍入的月收益连乘计算；“—”表示演示区间外，不按零收益处理。" : "月度收益尚未核定，不用累计净值比值或零收益替代。"}</p>
+        <p className="table-note">{demo ? "合计使用未舍入的月收益连乘计算；“—”表示演示区间外，不按零收益处理。" : report.monthly.length ? "按各月最后可用净值计算，未结束的月份截至本期净值日。" : "月度收益尚未核定。"}</p>
       </section>}
       <NavChart report={report} />
       <section data-section="strategy" className="report-section strategy-section">
