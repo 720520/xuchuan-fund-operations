@@ -1,13 +1,15 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Menu } from "@base-ui/react/menu";
 import {
   Archive, Building2, ChevronRight, Download, Ellipsis, FileText, Folder, FolderInput,
-  FolderOpen, FolderPlus, Pencil, Search, Trash2, Upload,
+  FolderOpen, FolderPlus, Pencil, Search, Trash2, Upload, X,
 } from "lucide-react";
 import { api, downloadFile, timestamp, useResource, type Product } from "../../api";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { ErrorNote } from "../../components/workspace-primitives";
+import { CommonInfo } from "./CommonInfo";
 import { LibraryDialog, type Action } from "./LibraryDialog";
 import { folderMap, folderPath, visibleEntries, type Entry } from "./tree";
 import "./library.css";
@@ -84,7 +86,8 @@ function Contents({ managerId, productId, products, canWrite, canDownload, revis
   const [action, setAction] = useState<Action | null>(null);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
+  const [notice, setNotice] = useState<{ text: string; duplicates?: string[] } | null>(null);
+  const [progress, setProgress] = useState("");
   const [dragging, setDragging] = useState(false);
   const [checked, setChecked] = useState<string[]>([]);
   const state = useResource<Entry[]>(path + (productId ? "?product_id=" + productId : ""), revision + version);
@@ -99,14 +102,21 @@ function Contents({ managerId, productId, products, canWrite, canDownload, revis
   const title = productId ? products.find(p => p.id === productId)?.name || "产品资料" : "公司资料";
   const disabled = busy || !state.data || missing;
 
+  // Give people time to review the full list of skipped files.
+  useEffect(() => {
+    if (!notice || notice.duplicates?.length) return;
+    const timer = window.setTimeout(() => setNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
   function open(id: string | null) {
-    setParentId(id); setQuery(""); setChecked([]); setError(""); setMessage("");
+    setParentId(id); setQuery(""); setChecked([]); setError(""); setNotice(null);
   }
 
-  function saved(text: string) {
+  function saved(text: string, duplicates?: string[]) {
     setAction(null);
     setVersion(previous => previous + 1);
-    setMessage(text);
+    setNotice({ text, duplicates });
     setError("");
     setChecked([]);
   }
@@ -115,31 +125,38 @@ function Contents({ managerId, productId, products, canWrite, canDownload, revis
     if (disabled || !canWrite || !files.length) return;
     setBusy(true);
     setError("");
+    setNotice(null);
     const params = new URLSearchParams();
     if (productId) params.set("product_id", productId);
     if (parentId) params.set("parent_id", parentId);
     const errors: string[] = [];
+    const duplicates: string[] = [];
     let added = 0;
     for (const [index, file] of files.entries()) {
-      setMessage(`正在上传 ${index + 1} / ${files.length} · ${file.name}`);
+      setProgress(`正在上传 ${index + 1} / ${files.length} · ${file.name}`);
       try {
         const body = new FormData();
         body.set("file", file);
         const result = await api<{ added: number }>(path + "/upload?" + params, { method: "POST", body });
         added += result.added;
+        if (result.added === 0) duplicates.push(file.name);
       } catch (caught) {
         errors.push(file.name + "：" + (caught as Error).message);
       }
     }
-    const existing = files.length - errors.length - added;
     if (added) setQuery("");
-    saved([added ? `已保存 ${added} 个文件` : "", existing ? `${existing} 个文件已在这里` : ""].filter(Boolean).join("，"));
+    setProgress("");
+    saved([
+      added ? `已保存 ${added} 个文件` : "",
+      duplicates.length ? `${duplicates.length} 个文件已在这里` : "",
+      errors.length ? `${errors.length} 个文件上传失败` : "",
+    ].filter(Boolean).join("，"), files.length > 1 ? duplicates : undefined);
     setError(errors.join("；"));
     setBusy(false);
   }
 
   async function download() {
-    setBusy(true); setError(""); setMessage("");
+    setBusy(true); setError(""); setNotice(null);
     try {
       await downloadFile(path + "/download", "资料夹.zip", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -175,12 +192,15 @@ function Contents({ managerId, productId, products, canWrite, canDownload, revis
           onChange={event => { void upload(Array.from(event.target.files || [])); event.target.value = ""; }} />
       </div>}
     </header>
+    {!parentId && <CommonInfo path={path} productId={productId} title={title}
+      canWrite={canWrite} disabled={busy} revision={revision}
+      onNotice={text => setNotice(text ? { text } : null)} />}
     <div className="library-tools">
       <label><Search size={16} /><Input type="search" aria-label="搜索文件名" placeholder="搜索文件名" value={query}
-        onChange={event => { setQuery(event.target.value); setChecked([]); setMessage(""); }} /></label>
+        onChange={event => { setQuery(event.target.value); setChecked([]); }} /></label>
       {selected.length > 0 && canDownload
         ? <Button variant="outline" disabled={busy || tooLarge} onClick={download}><Download />打包下载（{selected.length}）</Button>
-        : <small role="status">{message || (state.loading ? "正在读取…" : items.length ? `共 ${items.length} 项` : "")}</small>}
+        : <small role="status">{progress || (state.loading ? "正在读取…" : items.length ? `共 ${items.length} 项` : "")}</small>}
     </div>
     <ErrorNote error={tooLarge ? "请分批下载，每次最多 100 个文件、合计 250 MiB。" : error || state.error} />
     {missing ? <p className="library-empty">当前文件夹已移出或移动<Button variant="outline" onClick={() => open(null)}>返回根目录</Button></p>
@@ -217,6 +237,20 @@ function Contents({ managerId, productId, products, canWrite, canDownload, revis
       })}
     </div>}
     {dragging && <div className="library-drop"><Upload />松开即可上传到「{trail.at(-1)?.name || title}」</div>}
+    {notice && !action && createPortal(
+      <div className="toast library-toast" role="status" aria-atomic="true" key={version}>
+        <div>
+          <span>{notice.text}</span>
+          {!!notice.duplicates?.length && <div className="library-duplicates">
+            <strong>已跳过的重复文件</strong>
+            <ul aria-label="重复文件名" tabIndex={0}>
+              {notice.duplicates.map((name, index) => <li key={index}>{name}</li>)}
+            </ul>
+          </div>}
+        </div>
+        <button type="button" aria-label="关闭提示" onClick={() => setNotice(null)}><X size={16} /></button>
+      </div>, document.body,
+    )}
     {action && <LibraryDialog action={action} base={base} products={products} revision={revision + version}
       productId={productId} parentId={parentId} entries={entries} onClose={() => setAction(null)}
       onSaved={text => { if (["link", "folders"].includes(action.kind)) setQuery(""); saved(text); }} />}

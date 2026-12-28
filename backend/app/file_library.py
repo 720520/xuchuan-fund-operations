@@ -14,7 +14,7 @@ from sqlalchemy import select
 from starlette.background import BackgroundTask
 
 from .account_opening import _allocate_path, _safe_component
-from .models import LibraryEntry, Product
+from .models import LibraryEntry, LibraryInfo, Product
 from .read_batch import DocumentAccessBatch
 from .schemas import Strict
 from .security import audit, require
@@ -38,6 +38,20 @@ class LinkFiles(Location):
 
 class Edit(Strict):
     revision: int = Field(ge=1)
+
+
+class InfoFields(Strict):
+    name: str = Field(min_length=1, max_length=120, pattern=r"^[^\r\n\x00]+$")
+    value: str = Field(min_length=1, max_length=5000, pattern=r"^[^\x00]+$")
+
+
+class InfoUpdate(InfoFields, Edit):
+    pass
+
+
+class InfoOrder(Strict):
+    previous_ids: list[str] = Field(min_length=1)
+    ordered_ids: list[str] = Field(min_length=1)
 
 
 class Rename(Edit):
@@ -150,6 +164,80 @@ def register_library_routes(app, db, user, settings, get_document):
         if entry.revision != revision:
             raise HTTPException(409, "文件或文件夹已变化，请刷新后重试")
         return entry
+
+    def info_result(item):
+        return {"id": item.id, "name": item.name, "value": item.value, "revision": item.revision}
+
+    def info_to_edit(session, actor, manager_id, product_id, info_id, revision):
+        _check_product(session, actor, manager_id, product_id)
+        item = session.get(LibraryInfo, info_id)
+        if not item or item.manager_id != manager_id or item.product_id != product_id:
+            raise HTTPException(404, "当前资料夹中没有这条常用信息，请刷新后重试")
+        if item.revision != revision:
+            raise HTTPException(409, "这条常用信息已被修改，请刷新后重试")
+        return item
+
+    def audit_info(session, actor, item, action):
+        # Keep free-form contact and account details out of the audit feed.
+        audit(session, actor, item.manager_id, action, item.id,
+              {"product_id": item.product_id, "revision": item.revision})
+
+    def info_rows(session, manager_id, product_id):
+        # Unsorted and newly added items follow the manually ordered ones in creation order.
+        return session.scalars(select(LibraryInfo).where(
+            LibraryInfo.manager_id == manager_id, LibraryInfo.product_id == product_id,
+        ).order_by(LibraryInfo.position.asc().nulls_last(), LibraryInfo.created_at, LibraryInfo.id)).all()
+
+    @app.get(path + "/info")
+    def list_info(manager_id: str, product_id: str | None = None,
+                  session=Depends(db, scope="function"), actor=Depends(user)):
+        require(session, actor, manager_id, "archive")
+        _check_product(session, actor, manager_id, product_id)
+        return [info_result(item) for item in info_rows(session, manager_id, product_id)]
+
+    @app.post(path + "/info", status_code=201)
+    def create_info(manager_id: str, data: InfoFields, product_id: str | None = None,
+                    session=Depends(db, scope="function"), actor=Depends(writer, scope="function")):
+        _check_product(session, actor, manager_id, product_id)
+        item = LibraryInfo(manager_id=manager_id, product_id=product_id, name=data.name, value=data.value)
+        session.add(item)
+        session.flush()
+        audit_info(session, actor, item, "library.info_added")
+        return info_result(item)
+
+    @app.post(path + "/info/reorder")
+    def reorder_info(manager_id: str, data: InfoOrder, product_id: str | None = None,
+                     session=Depends(db, scope="function"), actor=Depends(writer, scope="function")):
+        _check_product(session, actor, manager_id, product_id)
+        items = info_rows(session, manager_id, product_id)
+        if [item.id for item in items] != data.previous_ids:
+            raise HTTPException(409, "常用信息列表已变化，请按最新列表重新排序")
+        positions = {key: index for index, key in enumerate(data.ordered_ids)}
+        if len(data.ordered_ids) != len(items) or positions.keys() != set(data.previous_ids):
+            raise HTTPException(422, "排序必须且只能包含当前资料夹的全部常用信息，不能重复")
+        if data.ordered_ids != data.previous_ids:
+            for item in items:
+                item.position = positions[item.id]
+            audit(session, actor, manager_id, "library.info_reordered", product_id or manager_id,
+                  {"product_id": product_id, "ordered_ids": data.ordered_ids})
+        return {"ok": True}
+
+    @app.put(path + "/info/{info_id}")
+    def update_info(manager_id: str, info_id: str, data: InfoUpdate, product_id: str | None = None,
+                    session=Depends(db, scope="function"), actor=Depends(writer, scope="function")):
+        item = info_to_edit(session, actor, manager_id, product_id, info_id, data.revision)
+        item.name, item.value = data.name, data.value
+        item.revision += 1
+        audit_info(session, actor, item, "library.info_updated")
+        return info_result(item)
+
+    @app.post(path + "/info/{info_id}/delete")
+    def delete_info(manager_id: str, info_id: str, data: Edit, product_id: str | None = None,
+                    session=Depends(db, scope="function"), actor=Depends(writer, scope="function")):
+        item = info_to_edit(session, actor, manager_id, product_id, info_id, data.revision)
+        audit_info(session, actor, item, "library.info_deleted")
+        session.delete(item)
+        return {"ok": True}
 
     @app.get(path)
     def listing(manager_id: str, product_id: str | None = None,
