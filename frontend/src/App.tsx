@@ -135,6 +135,7 @@ const ValuationPanel = lazy(() => import("./components/valuation-panel").then(mo
 const AccountOpeningWorkspace = lazy(() => import("./account-opening").then(module => ({ default: module.AccountOpeningWorkspace })));
 const MailPage = lazy(() => import("./pages/MailPage").then(module => ({ default: module.MailPage })));
 const BusinessMatterWorkspace = lazy(() => import("./business-matters").then(module => ({ default: module.BusinessMatterWorkspace })));
+const FileLibrary = lazy(() => import("./features/file-library/FileLibrary"));
 const ArchivePage = lazy(() => import("./pages/ArchivePage").then(module => ({ default: module.ArchivePage })));
 
 type Modal =
@@ -301,11 +302,11 @@ function Workspace({
   // Only load data used by the visible view or an open dialog. The manager
   // overview has its own permission-scoped snapshot and needs no ledger lists.
   const dialog = modal?.kind || "";
-  const needsProducts = ["products", "product-detail", "nav", "business", "opening", "upload", "weekly-reports", "settings"].includes(view)
+  const needsProducts = ["products", "product-detail", "nav", "business", "opening", "library", "upload", "weekly-reports", "settings"].includes(view)
     || ["task", "mail-followup", "material-review", "share-event", "position-snapshot"].includes(dialog);
   const needsInvestors = ["business", "upload"].includes(view)
     || ["business-matter", "mail-followup", "material-review", "share-event", "position-snapshot"].includes(dialog);
-  const withHistory = showHiddenProducts && ["products", "product-detail", "nav"].includes(view);
+  const withHistory = view === "library" || (showHiddenProducts && ["products", "product-detail", "nav"].includes(view));
   const productsState = useResource<Product[]>(
     base && needsProducts && (perm?.read || perm?.admin)
       ? base + (perm?.read ? (withHistory ? "/products?include_hidden=true" : "/products") : "/product-settings")
@@ -654,7 +655,7 @@ function Workspace({
                 <OperationCalendar managerId={managerId} revision={revision} onProduct={openProductId} />
               </>}
               {view === "product-detail" && (detailProduct ? <ProductDetailPage key={detailProduct.id}
-                product={detailProduct} managerId={manager.id} managerName={manager.name} isAdmin={Boolean(perm?.admin)} canArchive={Boolean(perm?.archive)} canWrite={Boolean(perm?.write)} revision={revision}
+                product={detailProduct} products={products} managerId={manager.id} managerName={manager.name} isAdmin={Boolean(perm?.admin)} canArchive={Boolean(perm?.archive)} canWrite={Boolean(perm?.write)} revision={revision}
                 audits={auditState.data || []} onBack={() => go(detailReturnView)} onSaved={refresh}
                 canReadInvestors={Boolean(perm?.investor_read)} canDownload={Boolean(perm?.download)} onOpenMail={openOriginalMail}
                 canManageBusiness={Boolean(perm?.investor_write)}
@@ -787,6 +788,10 @@ function Workspace({
                   onOpenMail={openOriginalMail}
                 />
               )}
+              {view === "library" && perm?.archive && <FileLibrary
+                managerId={managerId} products={products} revision={revision}
+                canWrite={perm.write} canDownload={perm.download}
+              />}
               {view === "upload" && <ArchivePage
                 key={managerId} managerId={managerId} revision={revision} products={products} investors={investors}
                 productId={materialProduct} onProduct={setMaterialProduct}

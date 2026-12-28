@@ -21,14 +21,18 @@ def shift(day, months):
     return date(year, m + 1, min(day.day, monthrange(year, m + 1)[1]))
 
 
-def sample(series, mode):
+def period_ends(series, mode):
     periods = {}
     for day, level in series:
         period = (
             day if mode == "daily" else day.isocalendar()[:2] if mode == "weekly" else (day.year, day.month)
         )
         periods[period] = (day, level)
-    result = list(periods.values())
+    return list(periods.values())
+
+
+def sample(series, mode):
+    result = period_ends(series, mode)
     if result and result[0] != series[0]:
         result.insert(0, series[0])
     return result
@@ -49,12 +53,17 @@ def drawdown(levels):
     return HUNDRED * worst
 
 
-def evaluate(series, plan, complete):
-    per_year, _, tolerance = FREQUENCY[plan.frequency]
+def evaluate(series, plan, complete, *, weekly=None, evidence=None):
+    mode = "weekly" if weekly else plan.frequency
+    per_year, _, tolerance = FREQUENCY[mode]
     dates = [d for d, _ in series]
     start, end = dates[0], dates[-1]
     values = [v for _, v in series]
-    freq = sample(series, plan.frequency)
+    ends = period_ends(series, mode)
+    freq = ends if ends[0] == series[0] else [series[0], *ends]
+    if evidence is not None:
+        evidence["observations"] = len(ends)
+    young = end < shift(start, 12)
     metrics, windows = {}, {}
 
     def anchor(day, max_age=tolerance):
@@ -72,7 +81,7 @@ def evaluate(series, plan, complete):
 
     ytd = anchored(date(end.year - 1, 12, 31))
     q_start = date(end.year, (end.month - 1) // 3 * 3 + 1, 1)
-    for key, i in {
+    boundaries = {
         "mtd": anchored(end.replace(day=1) - timedelta(days=1)),
         "qtd": anchored(q_start - timedelta(days=1)),
         "week": anchor(end - timedelta(days=7), 6),
@@ -82,31 +91,51 @@ def evaluate(series, plan, complete):
         "one_year": anchor(shift(end, -12)),
         "ytd": ytd,
         "since": 0 if complete else None,
-    }.items():
+    }
+    if weekly and weekly.windows == "weeks":
+        # Match the last available observation of the target ISO week.
+        # A holiday Friday can end on Thursday. Do not count backwards by
+        # number of rows, which drifts by one week after full-week closures.
+        for key, count in (("week", 1), ("three_months", 13), ("six_months", 26), ("one_year", 52)):
+            sunday = end - timedelta(days=count * 7 + end.weekday() - 6)
+            boundaries[key] = None if key == "one_year" and young else anchor(sunday, 6)
+    for key, i in boundaries.items():
         metrics[key] = change(i, len(series) - 1)
         if metrics[key] is not None:
             windows[key] = dates[i].isoformat()
+            if evidence is not None:
+                evidence[key] = {"from_level": str(values[i]), "to_level": str(values[-1])}
     metrics["drawdown_since"] = drawdown(v for _, v in freq) if complete and len(freq) > 1 else None
     if ytd is not None and ytd < len(series) - 1:
-        metrics["drawdown_ytd"] = drawdown(v for _, v in sample(series[ytd:], plan.frequency))
-    young = end < shift(start, 12)
+        metrics["drawdown_ytd"] = drawdown(v for _, v in sample(series[ytd:], mode))
+        if weekly:
+            windows["drawdown_ytd"] = dates[ytd].isoformat()
     elapsed = (end - start).days
-    if complete and elapsed >= 7 and (not young or plan.short_annual):
-        annual = ((values[-1] / values[0]) ** (D(365) / elapsed) - 1) * HUNDRED
+    allow_early = weekly.early_annual if weekly else plan.short_annual
+    if weekly:
+        # First observation is the base, not an extra week when the first
+        # week also contains another valuation. Count partial weeks once.
+        rates = [b[1] / a[1] - 1 for a, b in itertools.pairwise([series[0], *ends])]
+        continuous = all((b - a).days <= tolerance for a, b in itertools.pairwise(dates))
+    else:
+        rates = [b[1] / a[1] - 1 for a, b in itertools.pairwise(freq)]
+        continuous = all((b[0] - a[0]).days <= tolerance for a, b in itertools.pairwise(freq))
+    if complete and elapsed >= 7 and (not young or allow_early) and (not weekly or continuous):
+        exponent = D(52) / len(rates) if weekly else D(365) / elapsed
+        annual = ((values[-1] / values[0]) ** exponent - 1) * HUNDRED
         if abs(annual) < D("1e12"):
             metrics["annualized"] = annual
             if metrics["drawdown_since"]:
                 metrics["calmar"] = annual / abs(metrics["drawdown_since"])
-    rates = [b[1] / a[1] - 1 for a, b in itertools.pairwise(freq)]
-    if (
-        complete
-        and len(rates) >= 2
-        and all((b[0] - a[0]).days <= tolerance for a, b in itertools.pairwise(freq))
-    ):
+    if complete and len(rates) >= 2 and continuous:
         mean = sum(rates) / len(rates)
-        sd = (sum((r - mean) ** 2 for r in rates) / (len(rates) - 1)).sqrt()
+        divisor = len(rates) if weekly else len(rates) - 1
+        sd = (sum((r - mean) ** 2 for r in rates) / divisor).sqrt()
         metrics["volatility"] = sd * D(per_year).sqrt() * HUNDRED
-        if sd > D("1e-20") and (not young or plan.short_annual):
+        if weekly:
+            if not young and sd > D("1e-20") and "annualized" in metrics:
+                metrics["sharpe"] = (metrics["annualized"] - weekly.risk_free) / metrics["volatility"]
+        elif sd > D("1e-20") and (not young or plan.short_annual):
             rf = (1 + D(plan.risk_free) / HUNDRED) ** (D(1) / per_year) - 1
             metrics["sharpe"] = (mean - rf) / sd * D(per_year).sqrt()
     matrix = []
@@ -154,7 +183,8 @@ def calculate(session, product, share_id, report_date, rows, plan=None):
     profile = next((p for p in plan.profiles if p.share_id == share_id and p.product_id == product.id), None)
     if not profile or profile.basis == "pending":
         return {}
-    _, label, tolerance = FREQUENCY[plan.frequency]
+    weekly = profile.weekly_method
+    _, label, tolerance = FREQUENCY["weekly" if weekly else plan.frequency]
     origin = profile.start or (date.fromisoformat(product.established_on) if product.established_on else None)
     eligible = [
         (date.fromisoformat(r.valuation_date), r, v, rev)
@@ -175,6 +205,17 @@ def calculate(session, product, share_id, report_date, rows, plan=None):
     events = dividends.keys() | splits.keys()
     if not events <= {d for d, *_ in eligible} or start in events:
         return {"issue": "分红或拆分日缺少当日或前序单位净值"}
+    if weekly:
+        # Changes in the two NAV columns are evidence to check, never an
+        # instruction to silently create a dividend or split.
+        for (_, before, *_), (day, row, *_) in itertools.pairwise(eligible):
+            if day in splits:
+                continue
+            if not before.accumulated_nav or not row.accumulated_nav:
+                return {"issue": f"{day} 缺少本期或前期累计净值，无法核对分红"}
+            change = (row.accumulated_nav - row.unit_nav) - (before.accumulated_nav - before.unit_nav)
+            if abs(change - dividends.get(day, D(0))) > D("0.0001"):
+                return {"issue": f"{day} 累计与单位净值差额的变化与分红记录不符，请核对分红或拆分"}
     with localcontext() as ctx:
         ctx.prec = 42
         factor, series = D(1), []
@@ -183,9 +224,12 @@ def calculate(session, product, share_id, report_date, rows, plan=None):
                 factor *= splits.get(day, D(1)) + dividends.get(day, D(0)) / row.unit_nav
             series.append((day, row.unit_nav * factor))
         complete = start == origin
-        raw, matrix, windows = evaluate(series, plan, complete)
+        evidence = {}
+        raw, matrix, windows = evaluate(
+            series, plan, complete, weekly=weekly, evidence=evidence if weekly else None
+        )
         name, b = comparison(session, product, profile, series)
-        benchmark = evaluate(b, plan, complete)[0] if b else {}
+        benchmark = evaluate(b, plan, complete, weekly=weekly)[0] if b else {}
         compared = []
         if b:
             for (day, p), (_, ref) in zip(series, b):
@@ -210,6 +254,9 @@ def calculate(session, product, share_id, report_date, rows, plan=None):
         basis = "除息日按单位净值再投资" if profile.basis == "reinvest" else "已核定无分红的单位净值"
         if splits:
             basis = "按原份额折算，现金分红按除息日再投资"
+        if weekly and weekly.provisional:
+            problems.append("周报参数为试算值，请在份额资料复核起算日、分红与无风险利率")
+            basis = "试算待复核 · " + ("单位净值" if profile.basis == "unit" else basis)
         source = {
             "kind": "calculated",
             "report_date": report_date,
@@ -225,8 +272,18 @@ def calculate(session, product, share_id, report_date, rows, plan=None):
             "dividends": {str(d): str(x) for d, x in dividends.items()},
             "series": sha256(repr([(r.id, v) for _, r, v, _ in eligible]).encode()).hexdigest(),
         }
+        if weekly:
+            source.update(
+                policy="weekly/1",
+                windows=weekly.windows,
+                observations=evidence.pop("observations"),
+                provisional=weekly.provisional,
+                risk_free=str(weekly.risk_free),
+                short_annual=weekly.early_annual,
+            )
         return {
             "raw": raw,
+            "evidence": evidence,
             "source": source,
             "benchmark_name": name,
             "monthly": matrix,

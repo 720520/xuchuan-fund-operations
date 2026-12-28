@@ -13,6 +13,7 @@ import { ProductInvestorPositions } from "../components/product-investor-positio
 import { ProductOperationCard } from "../product-operation-card";
 import { ValuationPanel } from "../components/valuation-panel";
 import { ProductInformation } from "../components/product-information";
+import FileLibrary from "../features/file-library/FileLibrary";
 import { ProductDocuments } from "../components/product-documents";
 
 function custodyAuditValue(audit: Audit, phase: "before" | "after", field: string): string {
@@ -24,7 +25,7 @@ function custodyAuditValue(audit: Audit, phase: "before" | "after", field: strin
 }
 
 type Props = {
-  product: Product; isAdmin: boolean; canArchive: boolean; canWrite: boolean; managerId: string; managerName: string; revision: number;
+  product: Product; products: Product[]; isAdmin: boolean; canArchive: boolean; canWrite: boolean; managerId: string; managerName: string; revision: number;
   audits: Audit[]; onBack: () => void; onSaved: () => void;
   onNav: (product: Product, shareId?: string) => void;
   onReviewMaterial: (document: Doc) => void;
@@ -33,7 +34,8 @@ type Props = {
   onLifecycle: () => void; onUpload: () => void; onBusiness: () => void;
 };
 
-export function ProductDetailPage({ canReadInvestors, canDownload, onOpenMail, product, isAdmin, canArchive, canWrite, managerId, managerName, revision, audits, onBack, onSaved, onNav, onReviewMaterial, canManageBusiness, onAddShare, onSchedule, onLifecycle, onUpload, onBusiness }: Props) {
+export function ProductDetailPage({ canReadInvestors, canDownload, onOpenMail, product, products, isAdmin, canArchive, canWrite, managerId, managerName, revision, audits, onBack, onSaved, onNav, onReviewMaterial, canManageBusiness, onAddShare, onSchedule, onLifecycle, onUpload, onBusiness }: Props) {
+  const [showArchive, setShowArchive] = useState(false);
   const [tab, setTab] = useState("basic");
   // Capture the version at edit time, so background polling cannot silently
   // replace the revision protecting an in-progress edit.
@@ -62,7 +64,14 @@ export function ProductDetailPage({ canReadInvestors, canDownload, onOpenMail, p
       <div className="product-information-actions"><Button variant="ghost" onClick={() => onNav(product, productTotal(product)?.id)}>查看净值历史</Button>{isAdmin && <details><summary>更多产品设置</summary><div className="product-maintenance-actions"><Button variant="outline" onClick={onSchedule} disabled={closed}>应收设置</Button><Button variant="outline" onClick={onLifecycle}>变更状态</Button><Button variant="outline" onClick={() => { setTab("custody"); setEditing(product); }}>修改托管信息</Button></div></details>}</div>
       </ProductInformation>
     </>}
-    {tab === "materials" && (canArchive ? <ProductDocuments key={product.id} productId={product.id} managerId={managerId} revision={revision} canWrite={canWrite} canDownload={canDownload} canReadInvestors={canReadInvestors} canManageInvestors={canManageBusiness} onUpload={onUpload} onReview={onReviewMaterial} /> : <section className="panel product-detail-info"><h2>相关资料</h2><p className="muted">当前账号没有资料查看权限。</p></section>)}
+    {tab === "materials" && (canArchive ? <>
+      <div className="product-document-collections mb-4" aria-label="资料来源">
+        <button aria-pressed={!showArchive} onClick={() => setShowArchive(false)}>资料夹</button>
+        <button aria-pressed={showArchive} onClick={() => setShowArchive(true)}>关联档案</button>
+      </div>
+      {showArchive ? <ProductDocuments key={product.id} productId={product.id} managerId={managerId} revision={revision} canWrite={canWrite} canDownload={canDownload} canReadInvestors={canReadInvestors} canManageInvestors={canManageBusiness} onUpload={onUpload} onReview={onReviewMaterial} />
+        : <FileLibrary managerId={managerId} product={product} products={products} revision={revision} canWrite={canWrite} canDownload={canDownload} />}
+    </> : <section className="panel product-detail-info"><h2>相关资料</h2><p className="muted">当前账号没有资料查看权限。</p></section>)}
     {tab === "shares" && <section className="panel"><div className="panel-head"><h2>各类份额最新有效数据</h2>{canWrite && <Button variant="outline" onClick={onAddShare} disabled={closed}>增加份额</Button>}</div>{product.shares.length ? <Table><TableHeader><TableRow>{["份额类别", "单位净值", "份额数量（份）", "估值日期", "操作"].map(x => <TableHead key={x}>{x}</TableHead>)}</TableRow></TableHeader><TableBody>{product.shares.map(s => <TableRow key={s.id}><TableCell>{s.name}</TableCell><TableCell>{number(s.latest?.unit_nav)}</TableCell><TableCell>{number(s.latest?.total_shares, 2)}</TableCell><TableCell>{s.latest?.valuation_date || "—"}</TableCell><TableCell><Button variant="ghost" onClick={() => onNav(product, s.id)}>历史与来源</Button></TableCell></TableRow>)}</TableBody></Table> : <Empty title="尚未建立份额" text="可在本页增加份额后查看数据。" />}<p className="product-basis-note">总口径与 A/B 类分别记录；不同日期不混算，类别净值不取平均。</p></section>}
     {tab === "investors" && canReadInvestors && <><ProductInvestorPositions total={total} key={product.id} productId={product.id} revision={revision} canDownload={canDownload} onOpenMail={onOpenMail} /><PositionChangePanel managerId={managerId} productId={product.id} revision={revision} canWrite={canManageBusiness && canWrite} canDownload={canDownload} onOpenMail={onOpenMail} onSaved={onSaved} /></>}
     {tab === "rules" && <ProductOperationCard product={product} managerId={managerId} canWrite={canWrite} isAdmin={isAdmin} revision={revision} onSaved={onSaved} />}

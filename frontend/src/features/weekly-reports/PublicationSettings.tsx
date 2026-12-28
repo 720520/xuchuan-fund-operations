@@ -333,6 +333,62 @@ export function ProfileSettings({ plan, products, data, change, onError }: Props
           <h3>本份额收益依据</h3>
           <div className="pd-row">
             <label>
+              业绩计算口径
+              <select
+                value={p.weekly_method?.windows ?? "default"}
+                onChange={(e) => {
+                  const windows = e.target.value;
+                  update({
+                    weekly_method: windows === "default" ? undefined : {
+                      windows: windows === "weeks" ? "weeks" : "calendar",
+                      risk_free: p.weekly_method?.risk_free ?? plan.risk_free,
+                      early_annual: p.weekly_method?.early_annual ?? false,
+                      provisional: p.weekly_method?.provisional ?? true,
+                    },
+                  });
+                }}
+              >
+                <option value="default">通用 · 自然区间，按实际天数年化</option>
+                <option value="weeks">周报 · 1、13、26、52 周</option>
+                <option value="calendar">周报 · 自然区间</option>
+              </select>
+            </label>
+            {p.weekly_method && (
+              <>
+                <label>
+                  本份额无风险年利率（%）
+                  <input type="number" min="0" max="100" step="0.00001"
+                    value={p.weekly_method.risk_free}
+                    onChange={(e) => update({ weekly_method: { ...p.weekly_method!, risk_free: e.target.value } })}
+                  />
+                </label>
+                <label className="pd-check">
+                  <input type="checkbox" checked={p.weekly_method.early_annual}
+                    onChange={(e) => update({ weekly_method: { ...p.weekly_method!, early_annual: e.target.checked } })}
+                  />
+                  未满一年展示年化（至少七天）
+                </label>
+                <label className="pd-check">
+                  <input type="checkbox" checked={p.weekly_method.provisional}
+                    onChange={(e) => update({ weekly_method: { ...p.weekly_method!, provisional: e.target.checked } })}
+                  />
+                  试算待复核
+                </label>
+              </>
+            )}
+          </div>
+          {p.weekly_method && (
+            <p>
+              {p.weekly_method.windows === "weeks"
+                ? "按目标自然周的最后一条有效净值计算区间收益。"
+                : "按自然日历回推，取目标日或之前的有效净值。"}
+              年化按有净值的周数复合至 52 周，回撤和波动率用周频。未满一年不展示近一年收益及夏普。
+              单品、汇总和指标核对使用同一规则。发现未登记的分红差额时暂停计算。
+              {p.weekly_method.provisional && <strong> 请复核起算日、分红和利率，更新依据后再取消试算标记。</strong>}
+            </p>
+          )}
+          <div className="pd-row">
+            <label>
               净值日要求
               <select
                 value={p.calendar}
@@ -354,12 +410,12 @@ export function ProfileSettings({ plan, products, data, change, onError }: Props
               分红口径
               <select value={p.basis} onChange={(e) => update({ basis: e.target.value as Profile["basis"] })}>
                 <option value="pending">待核定，暂不计算</option>
-                <option value="unit">已核定区间内无分红</option>
+                <option value="unit">{p.weekly_method?.provisional ? "按区间无分红试算" : "已核定区间内无分红"}</option>
                 <option value="reinvest">现金分红再投资与份额拆分</option>
               </select>
             </label>
             <label className="pd-grow">
-              核定依据
+              {p.weekly_method?.provisional ? "试算依据" : "核定依据"}
               <input
                 placeholder="例如已复核的托管对账单编号"
                 maxLength={500}

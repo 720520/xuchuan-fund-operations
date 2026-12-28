@@ -28,7 +28,7 @@ export function ArchivePage({ managerId, revision, products, investors, productI
   if (investorId) params.set("investor_id", investorId);
   const state = useResource<DocPage>(`/managers/${managerId}/documents?${params}`, revision);
   return <>
-      <PageTitle eyebrow="FILES, SIMPLY SAVED" title="档案" text="压缩包由后台自动展开，直接查找和使用文件；解压异常在待办中处理。">
+      <PageTitle eyebrow="FILES, SIMPLY SAVED" title="档案" text="从资料夹上传的压缩包保留原包，其他压缩包由后台自动展开。">
       {canWrite && <Button onClick={() => onUpload(productId || undefined)}><Upload />上传文件</Button>}
     </PageTitle>
     <section className="panel simple-archive">

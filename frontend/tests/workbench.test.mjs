@@ -34,7 +34,7 @@ test('future filter respects seven-day bounds and combines with type filters', (
 test('six sections retain all existing views for administrators', () => {
   const sections = availableSections({ read: true, admin: true, archive: true, member: true, investor_read: true });
   assert.equal(sections.length, 6);
-  assert.equal(sections.flatMap(s => s.views).length, 14);
+  assert.equal(sections.flatMap(s => s.views).length, 15);
   assert.equal(sectionForView("workbench").id, "work");
   assert.equal(sectionForView('weekly-reports').id, 'products');
   assert.equal(sectionForView('system-update').id, 'settings');
@@ -42,6 +42,8 @@ test('six sections retain all existing views for administrators', () => {
   assert.equal(sectionForView('product-detail').id, 'products');
   assert.equal(sectionForView('nav').id, 'products');
   assert.equal(sectionForView('opening').id, 'business');
+  assert.equal(sectionForView('library').id, 'archive');
+  assert.deepEqual(sections.find(s => s.id === 'archive').views.map(v => v.id), ['library', 'upload']);
 });
 
 test('archive readers retain audit and opening access without admin or investor access', () => {

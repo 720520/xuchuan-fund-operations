@@ -31,6 +31,12 @@ export type Profile = {
   notice: string;
   basis: "pending" | "unit" | "reinvest";
   basis_note: string;
+  weekly_method?: {
+    windows: "weeks" | "calendar";
+    risk_free: string;
+    early_annual: boolean;
+    provisional: boolean;
+  };
   start: string | null;
   calendar: "domestic" | "exact";
   splits: Record<string, string>;

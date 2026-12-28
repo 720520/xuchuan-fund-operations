@@ -70,6 +70,16 @@ def metric_values(session, product, share_id, report_date, rows, *, result=None)
                 if v is not None:
                     status, raw = 'pending_review', str(v)
                     reason = f"{source['basis']} · {source['frequency']} · {source['window_start']} 至 {source['nav_date']} · 无风险年利率 {source['risk_free']}%"
+                    if source['policy'] == 'weekly/1':
+                        source.update(result['evidence'].get(key, {}))
+                        span = '按目标周末取值' if source['windows'] == 'weeks' else '按自然区间取值'
+                        reason += f" · {span} · 共{source['observations']}个有净值周"
+                        if 'from_level' in source:
+                            first = Decimal(source['from_level'])
+                            last_level = Decimal(source['to_level'])
+                            reason += f" · 收益计算净值（含已登记分红和拆分）{last_level:.8f} ÷ {first:.8f} − 1"
+                        if key in ('annualized', 'calmar', 'sharpe', 'volatility'):
+                            reason += ' · 年化按52周复合，夏普按年化超额收益除以周收益总体年化波动率'
                 else:
                     status = 'missing_data'
                     reason = ('未满一年' if result['young'] and key in ('one_year','annualized','calmar','sharpe')

@@ -263,6 +263,7 @@ export function PublicationDesk({
   const roster = profiles.filter((p) => p.active);
   const count = (plan?.singles ? roster.length : 0) + Number(!!plan?.summary) + Number(!!plan?.oversight);
   const pending = roster.filter((p) => p.basis === "pending").length;
+  const configured = profiles.filter((p) => p.basis !== "pending");
   const setting = tabs[0] !== tab && tab !== tabs[4];
   return (
     <div className="pub-desk">
@@ -410,6 +411,12 @@ export function PublicationDesk({
                       <p>按资料顺序汇总。可在份额资料中调整顺序及重点展示名单。</p>
                       <div className="pd-row">
                         <button onClick={() => choose(profiles.map((p) => p.share_id))}>全选</button>
+                        <button
+                          disabled={!configured.length}
+                          onClick={() => choose(configured.map((p) => p.share_id))}
+                        >
+                          只选已设置收益口径的份额（{configured.length}）
+                        </button>
                         <button onClick={() => choose([])}>清空</button>
                         <button onClick={() => choose(null)}>使用计划名单</button>
                       </div>
@@ -474,7 +481,7 @@ export function PublicationDesk({
             {tab === tabs[2] && plan && data && (
               <>
                 <div className="pd-row">
-                  <h3>业绩计算规则</h3>
+                  <h3>通用业绩计算规则</h3>
                   <button onClick={inspect}>指标管理 / 数据核对</button>
                 </div>
                 <div className="pd-row">
@@ -508,7 +515,9 @@ export function PublicationDesk({
                   </label>
                 </div>
                 <p>
-                  按自然区间向前匹配可用净值，禁止使用未来值。年化按实际天数，夏普按分期超额收益与样本波动计算。未核定口径仅展示来源数据。
+                  通用口径按自然区间向前取值，年化按实际天数，夏普按分期超额收益与样本波动计算。
+                  选用周报口径的 {profiles.filter((p) => p.weekly_method).length} 个份额使用各自的利率和年化设置，可在“份额资料”中调整。
+                  未核定口径仅展示来源数据。
                 </p>
                 <h3>导入比较基准</h3>
                 <p>

@@ -68,6 +68,7 @@ from .account_opening import register_account_opening_routes
 from .position_imports import register_position_import_routes, lock_position_manager
 from .position_changes import register_position_change_routes
 from .opening_folders import register_opening_folder_routes
+from .file_library import register_library_routes
 from .operation_rules import register_operation_rule_routes, visible_work_items
 from .nav_export import build_nav_export
 from .valuations import register_valuation_routes
@@ -399,6 +400,7 @@ def create_app(settings=None):
     register_mail_routing_routes(app, db, user, row)
     register_account_opening_routes(app, db, user, settings, get_document)
     register_opening_folder_routes(app, db, user, settings, get_document)
+    register_library_routes(app, db, user, settings, get_document)
     register_operation_rule_routes(app, db, user, get_document)
     register_position_import_routes(app, db, user, get_document)
     register_position_change_routes(app, db, user, settings, get_document)
@@ -1898,7 +1900,8 @@ def create_app(settings=None):
                 raise HTTPException(404, "产品不属于当前管理人")
             if product_collection == "investor_shares":
                 require(session, actor, manager_id, "investor_read")
-        archive_condition = or_(*(
+        # Library ZIPs are stored whole, so keep the only copy in the file list.
+        archive_condition = (Document.source != "library") & or_(*(
             func.lower(Document.filename).endswith(suffix)
             for suffix in (".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".tbz2", ".xz", ".txz", ".zst")
         ))
@@ -1967,7 +1970,7 @@ def create_app(settings=None):
             )
             accessible = select(Document.id).where(
                 Document.manager_id == manager_id,
-                ~func.lower(Document.filename).like("%.eml"),
+                or_(~func.lower(Document.filename).like("%.eml"), Document.source == "library"),
             )
             if product_collection:
                 from .product_materials import product_file_groups, share_source_ids

@@ -187,6 +187,33 @@ class Document(Base):
     )
 
 
+class LibraryEntry(Base):
+    """A folder or a display name pointing to an immutable original."""
+    __tablename__ = "library_entries"
+    id = Column(String(36), primary_key=True, default=uid)
+    manager_id = Column(ForeignKey("managers.id"), nullable=False)
+    product_id = Column(String(36), nullable=True)
+    parent_id = Column(String(36), nullable=True)
+    document_id = Column(String(36), nullable=True)
+    name = Column(String(255), nullable=False)
+    created_at = Column(String(40), default=now, nullable=False)
+    revision = Column(Integer, default=1, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("id", "manager_id"),
+        ForeignKeyConstraint(
+            ["product_id", "manager_id"], ["products.id", "products.manager_id"]
+        ),
+        ForeignKeyConstraint(
+            ["parent_id", "manager_id"], ["library_entries.id", "library_entries.manager_id"]
+        ),
+        ForeignKeyConstraint(
+            ["document_id", "manager_id"], ["documents.id", "documents.manager_id"]
+        ),
+        CheckConstraint("parent_id IS NULL OR parent_id <> id", name="ck_library_not_self"),
+        Index("ix_library_location", "manager_id", "product_id", "parent_id"),
+    )
+
+
 class DocumentMaterial(Base):
     __tablename__ = "document_materials"
     document_id = Column(String(36), primary_key=True)
