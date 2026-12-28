@@ -32,6 +32,7 @@ def test_initial_migration_and_append_only_guards(tmp_path, monkeypatch):
         "nav_records",
         "audit_events",
         "documents",
+        "library_entries",
         "parse_jobs",
         "validation_rules",
         "product_filings",
@@ -391,7 +392,7 @@ def test_postgresql_0021_to_position_jobs_preserves_existing_facts(monkeypatch):
         command.upgrade(config, "head")
         command.check(config)
         with engine.connect() as c:
-            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "0035"
+            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "0036"
             assert c.scalar(text("SELECT count(*) FROM position_import_jobs")) == 0
             for table, records in before.items():
                 assert list(c.execute(text(f"SELECT * FROM {table} ORDER BY id")).mappings()) == records

@@ -23,6 +23,15 @@ class Weight(ReportModel):
     percent: Decimal = Field(gt=0, le=100, decimal_places=4)
 
 
+class WeeklyMethod(ReportModel):
+    """Explicit per-share conventions. Absent on existing calendar-based plans."""
+
+    windows: Literal["weeks", "calendar"] = "weeks"
+    risk_free: Decimal = Field(ge=0, le=100, decimal_places=5)
+    early_annual: bool = False
+    provisional: bool = False
+
+
 class Profile(ReportModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     product_id: str = Field(min_length=1, max_length=36)
@@ -50,6 +59,8 @@ class Profile(ReportModel):
     notice: str = Field("", max_length=1500)
     basis: Literal["pending", "unit", "reinvest"] = "pending"
     basis_note: str = Field("", max_length=500)
+    # Keep legacy plan and publication fingerprints stable.
+    weekly_method: WeeklyMethod | None = Field(default=None, exclude_if=lambda v: v is None)
     start: date | None = None
     calendar: Literal["domestic", "exact"] = "domestic"
     splits: dict[date, Decimal] = Field(default_factory=dict, max_length=200)
