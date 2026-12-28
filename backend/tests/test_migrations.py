@@ -33,6 +33,7 @@ def test_initial_migration_and_append_only_guards(tmp_path, monkeypatch):
         "audit_events",
         "documents",
         "library_entries",
+        "library_info",
         "parse_jobs",
         "validation_rules",
         "product_filings",
@@ -358,6 +359,25 @@ def test_simple_workflow_migration_preserves_business_history(tmp_path, monkeypa
     engine.dispose()
 
 
+def test_info_order_upgrade_keeps_existing_entries(tmp_path, monkeypatch):
+    url = f"sqlite:///{tmp_path}/migration.db"
+    monkeypatch.setenv("DATABASE_URL", url)
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    command.upgrade(config, "0037")
+    engine = create_engine(url)
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO groups (id, name) VALUES ('g', 'group')"))
+        c.execute(text("INSERT INTO managers (id, group_id, name) VALUES ('m', 'g', 'manager')"))
+        c.execute(text("""INSERT INTO library_info (id, manager_id, name, value, created_at, revision) VALUES
+            ('b', 'm', '编码', '0012', '2026-01-01', 2), ('a', 'm', '地址', '第一行', '2026-01-02', 1)"""))
+    command.upgrade(config, "head")
+    with engine.connect() as c:
+        rows = c.execute(text("""SELECT id, name, value, revision, position FROM library_info
+            ORDER BY position NULLS LAST, created_at, id""")).all()
+        assert rows == [('b', '编码', '0012', 2, None), ('a', '地址', '第一行', 1, None)]
+    engine.dispose()
+
+
 def test_postgresql_0021_to_position_jobs_preserves_existing_facts(monkeypatch):
     from sqlalchemy.orm import Session
     from app.models import Group, Manager, User, Membership, Product, ShareClass, Investor, Document, MailItem, InvestorPositionSnapshot, AuditEvent
@@ -392,7 +412,8 @@ def test_postgresql_0021_to_position_jobs_preserves_existing_facts(monkeypatch):
         command.upgrade(config, "head")
         command.check(config)
         with engine.connect() as c:
-            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "0036"
+            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "0038"
+            assert c.scalar(text("SELECT count(*) FROM library_info")) == 0
             assert c.scalar(text("SELECT count(*) FROM position_import_jobs")) == 0
             for table, records in before.items():
                 assert list(c.execute(text(f"SELECT * FROM {table} ORDER BY id")).mappings()) == records

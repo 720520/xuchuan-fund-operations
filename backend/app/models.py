@@ -187,6 +187,25 @@ class Document(Base):
     )
 
 
+class LibraryInfo(Base):
+    """User-entered text shared by a manager or one of its products."""
+    __tablename__ = "library_info"
+    id = Column(String(36), primary_key=True, default=uid)
+    manager_id = Column(ForeignKey("managers.id"), nullable=False)
+    product_id = Column(String(36), nullable=True)
+    name = Column(String(120), nullable=False)
+    value = Column(Text, nullable=False)
+    position = Column(Integer, nullable=True)
+    created_at = Column(String(40), default=now, nullable=False)
+    revision = Column(Integer, default=1, nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["product_id", "manager_id"], ["products.id", "products.manager_id"]
+        ),
+        Index("ix_library_info_scope", "manager_id", "product_id", "created_at"),
+    )
+
+
 class LibraryEntry(Base):
     """A folder or a display name pointing to an immutable original."""
     __tablename__ = "library_entries"
