@@ -19,6 +19,13 @@ CALCULATED = {'mtd': '本月以来收益率', 'qtd': '本季以来收益率', 'm
 STATUS_LABELS = {'missing_data': '缺少数据', 'source_anomaly': '来源异常', 'not_calculated': '尚未计算',
     'pending_review': '待人工核对', 'verified': '已核对', 'rejected': '已退回'}
 
+INTERVAL_FIELDS = (*SOURCE_FIELDS, 'since', 'annualized', 'drawdown_since', 'sharpe', 'volatility', 'calmar')
+
+
+def review_key(key, start):
+    # Built-in names never contain @. Source NAVs are shared for the same cutoff.
+    return f"{key}@{start}" if start and key in CALCULATED else key
+
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
@@ -56,7 +63,8 @@ def metric_values(session, product, share_id, report_date, rows, *, result=None)
     latest_invalid = bool(rows and (rows[-1][2] or rows[-1][0].validation or Decimal(rows[-1][0].unit_nav) <= 0))
     output = {}
     for definition in catalog:
-        key = definition['key']; kind = definition['kind']; cell = cells.get(key)
+        key = definition['key']; kind = definition['kind']
+        cell = cells.get(review_key(key, result.get("review_start")))
         if key == 'net_assets':
             definition = {**definition, 'unit': '元' if product.currency == 'CNY' else product.currency}
         raw = None; status = 'missing_data'; reason = '该份额在所选报告日期尚未录入此指标。'

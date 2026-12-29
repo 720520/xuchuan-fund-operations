@@ -11,7 +11,8 @@ from ..models import User
 from ..security import require, rights, audit
 from .schemas import ReportModel
 from .models import ReportMetricDefinition as Definition, ReportMetricCell as Cell, ReportMetricEvent as Event
-from .metrics import definitions, metric_values
+from .metrics import CALCULATED, INTERVAL_FIELDS, definitions, metric_values, review_key
+from .performance import calculate
 from .editor import observations
 
 
@@ -48,6 +49,7 @@ class ValueInput(CellRequest):
 
 
 class ReviewInput(CellRequest):
+    start_date: date | None = None
     fingerprint: str = Field(pattern=r'^[a-f0-9]{64}$')
     decision: Literal['verified', 'rejected']
     note: str = Field(min_length=1, max_length=2000)
@@ -61,9 +63,22 @@ class ReviewInput(CellRequest):
 
 
 def register_metric_routes(app, db, user, get_product):
-    def state(session, product, share_id, report_date):
+    def state(session, product, share_id, report_date, start_date=None):
+        if start_date and start_date.isoformat() > report_date:
+            raise HTTPException(422, "开始日期不能晚于截止日期")
         _, rows, _ = observations(session, product, share_id, report_date)
-        return metric_values(session, product, share_id, report_date, rows)[0]
+        result = calculate(session, product, share_id, report_date, rows, start_date=start_date)
+        values = metric_values(session, product, share_id, report_date, rows, result=result)[0]
+        if result.get("levels") and values["since"]["candidate_raw"] is not None:
+            values["since"]["levels"] = result["levels"]
+        if start_date:
+            values = {key: values[key] for key in INTERVAL_FIELDS}
+            for key, metric in values.items():
+                if key in CALCULATED:
+                    metric["review_start"] = result.get("review_start")
+            values["since"]["label"] = "区间收益率"
+            values["drawdown_since"]["label"] = "区间最大回撤"
+        return values
 
     def find_cell(session, product, data, key):
         return session.scalar(select(Cell).where(Cell.share_id == data.share_id, Cell.report_date == data.report_date.isoformat(), Cell.metric_key == key))
@@ -115,9 +130,10 @@ def register_metric_routes(app, db, user, get_product):
         return next(d for d in definitions(session, manager_id) if d['key'] == definition.key)
 
     @app.get('/api/products/{product_id}/report-metrics')
-    def detail(product_id: str, share_id: str, report_date: date, actor=Depends(user), session=Depends(db, scope='function')):
+    def detail(product_id: str, share_id: str, report_date: date, start_date: date | None = None,
+               actor=Depends(user), session=Depends(db, scope='function')):
         product = get_product(session, actor, product_id)
-        return {'metrics': state(session, product, share_id, report_date.isoformat())}
+        return {'metrics': state(session, product, share_id, report_date.isoformat(), start_date)}
 
     @app.post('/api/products/{product_id}/report-metrics/{key}/value')
     def submit(product_id: str, key: str, data: ValueInput, actor=Depends(user), session=Depends(db, scope='function')):
@@ -137,21 +153,31 @@ def register_metric_routes(app, db, user, get_product):
     def review(product_id: str, key: str, data: ReviewInput, actor=Depends(user), session=Depends(db, scope='function')):
         product = get_product(session, actor, product_id)
         require(session, actor, product.manager_id, 'write', product.id)
-        current = state(session, product, data.share_id, data.report_date.isoformat()).get(key)
+        current = state(session, product, data.share_id, data.report_date.isoformat(), data.start_date).get(key)
         if not current or not current['can_review']:
             raise HTTPException(422, '缺少可核对结果或来源异常，请先处理来源；尚未计算的指标不能直接确认')
         if current['fingerprint'] != data.fingerprint or current['cell_revision'] != data.revision:
             raise HTTPException(409, '来源或核对状态已变化，请刷新数据后重新核对')
         changes = dict(decision=data.decision, source_fingerprint=current['fingerprint'], review_note=data.note,
                        reviewed_by=actor.id, reviewed_at=now())
-        write_cell(session, actor, product, data, key, data.decision, changes, {'metric': current, 'decision': data.decision, 'note': data.note})
-        return state(session, product, data.share_id, data.report_date.isoformat())[key]
+        storage_key = review_key(key, current.get("review_start"))
+        write_cell(session, actor, product, data, storage_key, data.decision, changes, {
+            'metric': current, 'decision': data.decision, 'note': data.note,
+            'start_date': data.start_date.isoformat() if data.start_date else None,
+        })
+        return state(session, product, data.share_id, data.report_date.isoformat(), data.start_date)[key]
 
     @app.get('/api/products/{product_id}/report-metrics/{key}/history')
-    def history(product_id: str, key: str, share_id: str, report_date: date,
+    def history(product_id: str, key: str, share_id: str, report_date: date, start_date: date | None = None,
                 offset: int = Query(0, ge=0), actor=Depends(user), session=Depends(db, scope='function')):
         product = get_product(session, actor, product_id)
-        observations(session, product, share_id, report_date.isoformat())
+        if start_date:
+            current = state(session, product, share_id, report_date.isoformat(), start_date).get(key)
+            if not current or (key in CALCULATED and "start" not in current["source"]):
+                return {'total': 0, 'items': []}
+            key = review_key(key, current.get("review_start"))
+        else:
+            observations(session, product, share_id, report_date.isoformat())
         cell = session.scalar(select(Cell).where(Cell.share_id == share_id, Cell.report_date == report_date.isoformat(), Cell.metric_key == key))
         if not cell:
             return {'total': 0, 'items': []}

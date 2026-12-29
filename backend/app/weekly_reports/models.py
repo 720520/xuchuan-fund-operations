@@ -150,6 +150,7 @@ class PublicationJob(Base):
     id = Column(String(36), primary_key=True, default=uid)
     manager_id = Column(ForeignKey("managers.id"), nullable=False, index=True)
     plan_revision = Column(Integer, nullable=False)
+    start_date = Column(String(10))
     report_date = Column(String(10), nullable=False)
     period = Column(String(16), nullable=False)
     layout = Column(String(16), nullable=False)

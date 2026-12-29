@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, post, put, downloadFile, useResource, type Product } from "../../api";
 import { Button } from "../../components/ui/button";
 import { ErrorNote, PageTitle } from "../../components/workspace-primitives";
@@ -11,26 +11,7 @@ import { PublicationDesk } from "./PublicationDesk";
 import { MetricWorkbench } from "./MetricWorkbench";
 import type { MetricDefinition, MetricScope } from "./metric-types";
 import { blankCanvas, systemCanvas } from "./designer-model";
-
-function ReportPreview({ snapshot }: { snapshot: PreviewSnapshot }) {
-  const frame = useRef<HTMLIFrameElement>(null), host = useRef<HTMLDivElement>(null);
-  const [previewError, setPreviewError] = useState("");
-  const [width, setWidth] = useState(640), [height, setHeight] = useState(2200), [ready, setReady] = useState(false);
-  const send = () => frame.current?.contentWindow?.postMessage({ type: "weekly-report-preview", snapshot }, location.origin);
-  useEffect(send, [snapshot]);
-  useEffect(() => {
-    const observer = new ResizeObserver(entries => setWidth(entries[0].contentRect.width));
-    if (host.current) observer.observe(host.current);
-    const message = (event: MessageEvent) => {
-      if (event.origin === location.origin && event.source === frame.current?.contentWindow && event.data?.type === "weekly-report-height" && Number.isFinite(event.data.height)) { setHeight(Math.min(24000, event.data.height)); setReady(true); setPreviewError(""); }
-      if (event.origin === location.origin && event.source === frame.current?.contentWindow && event.data?.type === "weekly-report-error") setPreviewError("报告字体或图片暂未加载，请重试预览。");
-    };
-    window.addEventListener("message", message);
-    return () => { observer.disconnect(); window.removeEventListener("message", message); };
-  }, []);
-  const scale = Math.min(1, width / 1280);
-  return <div className="wr-preview-scroll">{previewError && <p role="alert">{previewError}<button onClick={() => { setPreviewError(""); send(); }}>重试预览</button></p>}{!ready && <p role="status">正在加载报告字体与版式…</p>}<div ref={host} className="wr-preview-host"><div style={{ height: height * scale }}><iframe ref={frame} title="周报实时预览" src="/weekly-report-preview.html" onLoad={send} style={{ width: 1280, height, transform: `scale(${scale})`, transformOrigin: "top left", border: 0 }} /></div></div></div>;
-}
+import { ReportPreview } from "./ReportPreview";
 
 export function ReportCenter({ managerId, products, canWrite, canDownload }: { managerId: string; products: Product[]; canWrite: boolean; canDownload: boolean }) {
   const [studio,setStudio] = useState(true);
@@ -100,9 +81,9 @@ export function ReportCenter({ managerId, products, canWrite, canDownload }: { m
     setDraft(null); setContent(null); setDesignSeed(structuredClone(seed)); setError(''); setMessage('');
   }
   return <div className="wr-center">
-    <PageTitle title="报表中心" eyebrow="PRODUCT REPORTS" text="按份额核对净值和业绩，制作产品报告与公司汇总。" />
+    {!studio && <PageTitle title="自由设计与草稿" eyebrow="PRODUCT REPORTS" text="编辑模板、制作单品报告或查看已保存的草稿。" />}
     {studio && <PublicationDesk managerId={managerId} products={products} canWrite={canWrite} canDownload={canDownload}
-      Preview={ReportPreview} openLegacy={()=>setStudio(false)} inspectMetric={setMetricScope} metricRevision={metricRevision} changed={()=>setMetricRevision(v=>v+1)}/>}
+      openLegacy={()=>setStudio(false)} inspectMetric={setMetricScope} metricRevision={metricRevision} changed={()=>setMetricRevision(v=>v+1)}/>}
     {!studio && <button className="pd-back" onClick={()=>{
       if (!window.dispatchEvent(new Event("weekly-report-before-leave",{cancelable:true}))) return;
       setDesignSeed(null);setDraft(null);setContent(null);setStudio(true);

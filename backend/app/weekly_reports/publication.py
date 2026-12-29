@@ -16,7 +16,7 @@ from ..models import Manager, Product, User
 from ..security import audit, require
 from ..trading_calendar import CalendarUnavailable, is_trading_day, previous_trading_day
 from .editor import build_snapshot, initial_content
-from .metrics import digest
+from .metrics import INTERVAL_FIELDS, digest
 from .models import PublicationArtifact as Artifact
 from .models import PublicationJob as Job
 from .models import ReportPlan, ReportSchedule
@@ -50,7 +50,59 @@ def effective_day(day):
         return day
 
 
-def contents(session, manager_id, plan, ids, layout, period, day):
+def publication_warnings(report):
+    # Manual metrics are available only in the canvas and never enter these templates.
+    excluded = tuple(v["label"] + "：" for k, v in report["metrics"].items() if k.startswith("custom_"))
+    return [msg for msg in report["warnings"] if not msg.startswith(excluded)]
+
+
+def data_row(session, product, share, plan, day, start_date, *, detail):
+    """Use the same observations and review gates as the exported report."""
+    content = initial_content(product, session.get(Manager, product.manager_id), "standard")
+    report = build_snapshot(
+        session, product, share.id, day.isoformat(), content, plan=plan, start_date=start_date, overview=True
+    )
+    profile = next((p for p in plan.profiles if p.share_id == share.id), None)
+    metrics = report["metrics"]
+    method = report["method"] or {}
+    rejected = any(
+        v["review_status"] == "rejected" for k, v in metrics.items() if not k.startswith("custom_")
+    )
+    issues = [msg for msg in publication_warnings(report) if not msg.startswith("报告日期")]
+    if metrics["accumulated_nav"]["raw"] is None:
+        issues.append("缺少可用累计净值")
+    if rejected:
+        issues.append("存在已退回指标，请核对来源")
+    cutoff = day if profile and profile.calendar == "exact" else effective_day(day)
+    if not report["nav_date"] or report["nav_date"] < cutoff.isoformat():
+        issues.insert(0, f"等待 {cutoff} 的有效净值")
+    row = {
+        "product_id": product.id,
+        "share_id": share.id,
+        "name": product.name,
+        "share": share.name,
+        "nav_date": report["nav_date"],
+        "actual_start": report["actual_start"],
+        "issues": issues,
+        "metrics": {
+            k: {field: metrics[k][field] for field in ("raw", "display", "status", "review_status")}
+            for k in INTERVAL_FIELDS
+        },
+    }
+    if detail:
+        row.update(
+            method={k: method.get(k) for k in ("basis", "frequency", "risk_free", "observations")},
+            levels=report["levels"] if not rejected else None,
+            benchmark_name=report["benchmark_name"],
+            benchmark=report["benchmark"].get("since"),
+            excess=report["excess"].get("since") if not rejected else None,
+            chart_points=report["chart_points"],
+            comparison=report["comparison"] if not rejected else [],
+        )
+    return row
+
+
+def contents(session, manager_id, plan, ids, layout, period, day, *, start_date=None):
     profiles = {p.share_id: p for p in plan.profiles}
     if not ids or len(set(ids)) != len(ids) or any(s not in profiles for s in ids):
         raise HTTPException(422, "请先为所选产品份额保存资料")
@@ -66,7 +118,9 @@ def contents(session, manager_id, plan, ids, layout, period, day):
         if not product or product.manager_id != manager_id or product.lifecycle_status == "archived":
             raise HTTPException(422, "报告产品不存在或已归档")
         content = initial_content(product, manager, "standard")
-        report = build_snapshot(session, product, sid, day.isoformat(), content, plan=plan)
+        report = build_snapshot(
+            session, product, sid, day.isoformat(), content, plan=plan, start_date=start_date
+        )
         share = report["product"]["share_label"]
         name = p.alias or product.name
         label = f"{name} · {share}"
@@ -75,14 +129,10 @@ def contents(session, manager_id, plan, ids, layout, period, day):
             waits.append(f"{label} 等待 {cutoff} 的有效净值")
         if metrics["accumulated_nav"]["raw"] is None:
             issues.append(f"{label} 缺少可用累计净值")
-        for msg in report["warnings"]:
+        for msg in publication_warnings(report):
             if msg.startswith("报告日期") and report["nav_date"] == cutoff:
                 continue
-            if not any(
-                k.startswith("custom_") and msg.startswith(v["label"] + "：")
-                for k, v in report["metrics"].items()
-            ):
-                issues.append(f"{label} · {msg}")
+            issues.append(f"{label} · {msg}")
         if any(v["review_status"] == "rejected" for v in metrics.values()):
             issues.append(f"{label} 存在已退回指标")
         if layout != "management" and not p.strategy.strip() and not product.strategy:
@@ -144,7 +194,16 @@ def contents(session, manager_id, plan, ids, layout, period, day):
             source_hash=report["provenance"]["fingerprint"],
         )
         # The same evidence must produce identical metrics regardless of the selected layout.
-        item["fingerprint"] = digest([fields, item["source_hash"], item["benchmark"], shown, item["product"]])
+        evidence = [fields, item["source_hash"], item["benchmark"], shown, item["product"]]
+        if start_date:
+            item["actual_start"] = report["actual_start"]
+            evidence.extend([start_date.isoformat(), item["actual_start"]])
+            # Calendar columns can describe a different interval. Only publish
+            # the selected period and its matching benchmark and excess.
+            item["monthly"] = []
+            for field in ("metrics", "benchmark", "excess"):
+                item[field] = {k: v for k, v in item[field].items() if k in INTERVAL_FIELDS}
+        item["fingerprint"] = digest(evidence)
         if p.chart == "nav":
             item["comparison"] = []
         else:
@@ -161,7 +220,8 @@ def contents(session, manager_id, plan, ids, layout, period, day):
     publication = {
         "layout": layout,
         "period": period,
-        "period_label": LABELS[period],
+        "period_label": "区间报告" if start_date else LABELS[period],
+        **({"start_date": start_date.isoformat()} if start_date else {}),
         "items": items,
         "brand": plan.brand or manager.name,
         "manager": manager.name,
@@ -187,7 +247,9 @@ def contents(session, manager_id, plan, ids, layout, period, day):
     }
 
 
-def enqueue(session, manager_id, actor, revision, plan, day, period, mode, ids, batch, at):
+def enqueue(
+    session, manager_id, actor, revision, plan, day, period, mode, ids, batch, at, *, start_date=None
+):
     require(session, actor, manager_id, "write")
     if mode == "management" or (mode == "batch" and plan.oversight):
         require(session, actor, manager_id, "admin")
@@ -210,18 +272,22 @@ def enqueue(session, manager_id, actor, revision, plan, day, period, mode, ids, 
         raise HTTPException(422, "没有可生成的报表，请选择生成范围")
     jobs = []
     for layout, members in kinds:
-        identity = digest([manager_id, batch, revision, day.isoformat(), period, layout, members])
+        scope = [manager_id, batch, revision, day.isoformat(), period, layout, members]
+        if start_date:
+            scope.append(start_date.isoformat())
+        identity = digest(scope)
         prior = session.scalar(select(Job).where(Job.identity == identity))
         if prior:
             jobs.append(prior)
             continue
-        title = TITLES[layout] + LABELS[period]
+        title = TITLES[layout] + ("区间报告" if start_date else LABELS[period])
         if layout in ("classic", "focus"):
             p = profiles[members[0]]
             title = f"{p.alias or session.get(Product, p.product_id).name} · {title}"
         job = Job(
             manager_id=manager_id,
             plan_revision=revision,
+            start_date=start_date.isoformat() if start_date else None,
             report_date=day.isoformat(),
             period=period,
             layout=layout,
@@ -240,7 +306,13 @@ def enqueue(session, manager_id, actor, revision, plan, day, period, mode, ids, 
             manager_id,
             "publication.queued",
             job.id,
-            {"plan_revision": revision, "batch": batch, "date": job.report_date, "layout": layout},
+            {
+                "plan_revision": revision,
+                "batch": batch,
+                "date": job.report_date,
+                "layout": layout,
+                "start_date": job.start_date,
+            },
         )
         jobs.append(job)
     return jobs
@@ -318,7 +390,14 @@ def schedule_due(factory, at):
 def build_job(session, job):
     plan = current_plan(session, job.manager_id, job.plan_revision)
     return contents(
-        session, job.manager_id, plan, job.shares, job.layout, job.period, date.fromisoformat(job.report_date)
+        session,
+        job.manager_id,
+        plan,
+        job.shares,
+        job.layout,
+        job.period,
+        date.fromisoformat(job.report_date),
+        start_date=date.fromisoformat(job.start_date) if job.start_date else None,
     )
 
 
@@ -358,13 +437,16 @@ def check_batch(session, job, snapshot, manifest):
             "code": i["product"]["code"],
             "share": i["product"]["share_label"],
             "nav_date": i["nav_date"],
+            **({"actual_start": i["actual_start"]} if job.start_date else {}),
         }
         for i in snapshot["publication"]["items"]
     ]
     peers = session.scalars(
         select(Artifact.manifest)
         .join(Job, Job.id == Artifact.job_id)
-        .where(Job.manager_id == job.manager_id, Job.batch_id == job.batch_id)
+        .where(
+            Job.manager_id == job.manager_id, Job.batch_id == job.batch_id, Job.start_date == job.start_date
+        )
     )
     for prior in peers:
         for sid, fingerprint in prior.get("sources", {}).items():

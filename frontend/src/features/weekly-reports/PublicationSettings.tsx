@@ -152,10 +152,20 @@ const fields = [
   ["selection", "品种选择标准"],
   ["notice", "产品专属风险提示"],
 ] as const;
-export function ProfileSettings({ plan, products, data, change, onError }: Props) {
+export function profileFromProduct(product: Product, shareId: string, highlight: boolean): Profile {
+  return {
+    ...blankProfile(product.id, shareId),
+    category: (product.strategy || "").slice(0, 80),
+    custodian: (product.custodian_name || "").slice(0, 160),
+    alias: product.name.replace(/私募证券投资基金$/, "").slice(0, 60),
+    highlight,
+  };
+}
+
+export function ProfileSettings({ plan, products, data, change, onError, initialShare }: Props & { initialShare?: string }) {
   const [splitDate, splitOn] = useState(""),
     [ratio, setRatio] = useState("");
-  const [selected, pick] = useState(""),
+  const [selected, pick] = useState(initialShare || ""),
     [day, setDay] = useState(""),
     [amount, setAmount] = useState("");
   const rows = plan.profiles,
@@ -174,13 +184,9 @@ export function ProfileSettings({ plan, products, data, change, onError }: Props
       .filter((v) => (id ? v.share.id === id : v.product.lifecycle_status === "active"))
       .slice(0, 50 - rows.length);
     if (!entries.length) return onError("没有可添加的存续份额");
-    const additions = entries.map(({ product, share }, index) => ({
-      ...blankProfile(product.id, share.id),
-      category: (product.strategy || "").slice(0, 80),
-      custodian: (product.custodian_name || "").slice(0, 160),
-      alias: product.name.replace(/私募证券投资基金$/, "").slice(0, 60),
-      highlight: rows.filter((p) => p.highlight).length + index < 3,
-    }));
+    const additions = entries.map(({ product, share }, index) =>
+      profileFromProduct(product, share.id, rows.filter((p) => p.highlight).length + index < 3)
+    );
     change({ profiles: [...rows, ...additions] });
     pick(entries[0].share.id);
   }
