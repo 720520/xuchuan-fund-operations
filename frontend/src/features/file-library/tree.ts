@@ -33,10 +33,10 @@ export function visibleEntries(entries: Entry[], folders: Map<string, Entry>, pa
   }).sort((a, b) => Number(!!a.document_id) - Number(!!b.document_id));
 }
 
-export function moveTargets(entries: Entry[], moving: Entry) {
+export function moveTargets(entries: Entry[], moving?: Entry) {
   const folders = folderMap(entries);
   return [...folders.values()].map(item => folderPath(folders, item.id))
-    .filter(path => !path.some(item => item.id === moving.id))
+    .filter(path => !path.some(item => item.id === moving?.id))
     .map(path => ({ id: path[path.length - 1].id, name: path.map(item => item.name).join(" / ") }))
     .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
 }

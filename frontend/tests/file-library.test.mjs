@@ -25,3 +25,9 @@ test("nested locations stay readable and moving cannot target the current subtre
   assert.deepEqual(moveTargets(items, items[0]), [{ id: "c", name: "材料" }]);
   assert.ok(moveTargets(items, items[4]).some(item => item.name === "协议 / 草稿"));
 });
+
+test("adding an archived original offers all nested folders and no files", () => {
+  const paths = moveTargets(items);
+  assert.deepEqual(paths.map(target => target.id).sort(), ["a", "b", "c"]);
+  assert.equal(paths.find(target => target.id === "b").name, "协议 / 草稿");
+});

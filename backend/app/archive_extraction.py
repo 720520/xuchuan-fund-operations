@@ -44,8 +44,8 @@ def is_package(name):
     return str(name).lower().endswith(SUFFIXES)
 
 
-def package_condition():
-    return or_(*(func.lower(Document.filename).endswith(ext) for ext in SUFFIXES))
+def package_condition(document=Document):
+    return or_(*(func.lower(document.filename).endswith(ext) for ext in SUFFIXES))
 
 
 

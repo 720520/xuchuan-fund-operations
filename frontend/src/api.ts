@@ -889,6 +889,7 @@ export const sourceLabel = (s: string) =>
     manual: "人工录入",
     upload: "手动上传",
     library: "资料夹上传",
+    bulk_upload: "批量上传",
     manual_upload: "手动上传",
     material_version: "资料换版",
     email: "托管邮件",

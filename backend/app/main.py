@@ -69,6 +69,7 @@ from .position_imports import register_position_import_routes, lock_position_man
 from .position_changes import register_position_change_routes
 from .opening_folders import register_opening_folder_routes
 from .file_library import register_library_routes
+from .archive_listing import archive_page, saved_between
 from .operation_rules import register_operation_rule_routes, visible_work_items
 from .nav_export import build_nav_export
 from .valuations import register_valuation_routes
@@ -1875,6 +1876,9 @@ def create_app(settings=None):
         investor_id: str = "",
         mail_item_id: str = "",
         file_kind: str = "all",
+        archive_id: str = "",
+        saved_from: date | None = None,
+        saved_to: date | None = None,
         product_collection: str = "",
         receipt_product_id: str = "",
         category: str = "",
@@ -1888,8 +1892,17 @@ def create_app(settings=None):
         session=Depends(db, scope="function"),
     ):
         permissions = require(session, actor, manager_id, "archive")
-        if file_kind not in {"all", "files", "archives"}:
+        grouped = file_kind == "grouped"
+        if file_kind not in {"all", "files", "archives", "grouped"}:
             raise HTTPException(422, "文件类型筛选无效")
+        if grouped and (not paginated or product_collection or receipt_product_id or mail_item_id):
+            raise HTTPException(422, "折叠仅用于文件档案分页查询")
+        if not grouped and (archive_id or saved_from or saved_to):
+            raise HTTPException(422, "请使用文件档案分页查询")
+        if archive_id and not permissions["investor_read"]:
+            raise HTTPException(403, "查看压缩包需要投资者查看权限")
+        if saved_from and saved_to and saved_from > saved_to:
+            raise HTTPException(422, "开始日期不能晚于结束日期")
         if product_collection not in {"", "common", "all", "contracts", "accounts", "reports", "investor_shares"}:
             raise HTTPException(422, "产品资料分类无效")
         if product_collection and (not paginated or not product_id):
@@ -1901,10 +1914,8 @@ def create_app(settings=None):
             if product_collection == "investor_shares":
                 require(session, actor, manager_id, "investor_read")
         # Library ZIPs are stored whole, so keep the only copy in the file list.
-        archive_condition = (Document.source != "library") & or_(*(
-            func.lower(Document.filename).endswith(suffix)
-            for suffix in (".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".tbz2", ".xz", ".txz", ".zst")
-        ))
+        archive_condition = (Document.source != "library") & package_condition()
+        folded_counts = {}
         page_result = None
         if paginated:
             if not 1 <= limit <= 100 or offset < 0:
@@ -2014,14 +2025,7 @@ def create_app(settings=None):
             pending_condition = ~Document.id.in_(organized_ids)
             attention_condition = Document.id.in_(attention_ids)
 
-            counts = dict(session.execute(accessible.with_only_columns(
-                func.count().label("all"),
-                func.count().filter(pending_condition).label("pending"),
-                func.count().filter(linked_condition).label("linked"),
-                func.count().filter(attention_condition).label("attention"),
-                func.count().filter(or_(pending_condition, attention_condition)).label("work"),
-            )).mappings().one())
-            filtered = accessible
+            filtered = saved_between(accessible, saved_from, saved_to)
             if mail_item_id:
                 source_mail = session.get(MailItem, mail_item_id)
                 if not source_mail or source_mail.manager_id != manager_id:
@@ -2252,7 +2256,10 @@ def create_app(settings=None):
                 filtered = filtered.where(
                     or_(
                         func.lower(Document.filename).like(pattern),
-                        func.lower(cast(Document.metadata_json, String)).like(pattern),
+                        func.lower(
+                            Document.metadata_json["archive_member_path"].as_string()
+                            if grouped else cast(Document.metadata_json, String)
+                        ).like(pattern),
                         Document.id.in_(matching_materials),
                         Document.id.in_(matching_logical_materials),
                         Document.id.in_(matching_product_links),
@@ -2260,24 +2267,39 @@ def create_app(settings=None):
                         Document.id.in_(matching_investor_links),
                     )
                 )
-            total = session.scalar(
-                select(func.count()).select_from(filtered.subquery())
-            ) or 0
-            documents = list(
-                session.scalars(
-                    select(Document)
-                    .where(Document.id.in_(filtered))
-                    .order_by(Document.received_at.desc(), Document.id.desc())
-                    .offset(offset)
-                    .limit(limit)
+            if grouped:
+                documents, folded_counts, total = archive_page(
+                    session, filtered, manager_id=manager_id, visible=accessible if permissions["investor_read"] else None,
+                    linked=linked_condition, attention=attention_condition, archive_condition=archive_condition,
+                    archive_id=archive_id, searching=bool(query_text), offset=offset, limit=limit,
                 )
-            )
-            page_result = {
-                "total": total,
-                "limit": limit,
-                "offset": offset,
-                "counts": counts,
-            }
+                page_result = {"total": total, "limit": limit, "offset": offset}
+            else:
+                counts = dict(session.execute(accessible.with_only_columns(
+                    func.count().label("all"),
+                    func.count().filter(pending_condition).label("pending"),
+                    func.count().filter(linked_condition).label("linked"),
+                    func.count().filter(attention_condition).label("attention"),
+                    func.count().filter(or_(pending_condition, attention_condition)).label("work"),
+                )).mappings().one())
+                total = session.scalar(
+                    select(func.count()).select_from(filtered.subquery())
+                ) or 0
+                documents = list(
+                    session.scalars(
+                        select(Document)
+                        .where(Document.id.in_(filtered))
+                        .order_by(Document.received_at.desc(), Document.id.desc())
+                        .offset(offset)
+                        .limit(limit)
+                    )
+                )
+                page_result = {
+                    "total": total,
+                    "limit": limit,
+                    "offset": offset,
+                    "counts": counts,
+                }
         else:
             statement = select(Document).where(Document.manager_id == manager_id)
             if not permissions["investor_read"]:
@@ -2374,6 +2396,8 @@ def create_app(settings=None):
             )
         } if referenced_investor_ids else {}
         metadata = document_metadata(session, documents)
+        for key, count in folded_counts.items():
+            metadata[key]["folded_count"] = count
         result = []
         for doc in documents:
             product_ids = (

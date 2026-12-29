@@ -12,8 +12,8 @@ import { Empty, ErrorNote } from "./workspace-primitives";
 const collections = [["common", "常用资料"], ["all", "全部"], ["contracts", "合同与备案"], ["accounts", "托管与账户"], ["reports", "报告与公告"], ["investor_shares", "投资者份额"]] as const;
 const pageSize = 10;
 
-function ProductDocumentDetail({ document, canDownload, canReview, revision, onReview }: {
-  document: Doc; canDownload: boolean; canReview: boolean; revision: number; onReview: (document: Doc) => void;
+export function DocumentDetail({ document, canDownload, canReview, revision, onReview, canDownloadPackage }: {
+  document: Doc; canDownload: boolean; canReview: boolean; canDownloadPackage?: boolean; revision: number; onReview: (document: Doc) => void;
 }) {
   const history = useResource<LogicalMaterialDetail>(document.logical_material_id ? `/logical-materials/${document.logical_material_id}` : null, revision);
   const [versionId, setVersionId] = useState(document.material_version_id || "");
@@ -26,6 +26,10 @@ function ProductDocumentDetail({ document, canDownload, canReview, revision, onR
       <div><dt>有效期</dt><dd>{(version ? version.valid_from : document.valid_from) || "未注明"} 至 {(version ? version.valid_until : document.valid_until) || "未注明"}</dd></div>
       <div><dt>核验状态</dt><dd>{materialVerificationLabel(version?.verification_status || document.verification_status)}</dd></div>
     </dl>
+    {file.id === document.id && document.metadata_json.archive_document_id && <p className="product-notes-text">
+      解压来源 · {document.metadata_json.archive_member_path}
+      {canDownload && canDownloadPackage && <> · <a className="text-link" href={`/api/documents/${document.metadata_json.archive_document_id}/download`}>下载原压缩包</a></>}
+    </p>}
     {file.id === document.id && document.notes && <p className="product-notes-text">{document.notes}</p>}
     <ErrorNote error={history.error} />
     {history.loading && document.logical_material_id && <p className="muted">正在读取版本记录…</p>}
@@ -67,7 +71,7 @@ export function ProductDocuments({ productId, managerId, revision, canWrite, can
     {(page > 0 || (total ?? 0) > pageSize) && <div className="daily-task-footer"><span>第 {page + 1} 页{total !== undefined ? ` · 共 ${total} 份` : ""}</span><div className="row-actions"><Button variant="ghost" disabled={page === 0 || state.loading} onClick={() => setPage(value => value - 1)}>上一页</Button><Button variant="ghost" disabled={state.loading || total === undefined || (page + 1) * pageSize >= total} onClick={() => setPage(value => value + 1)}>下一页</Button></div></div>}
     <Dialog open={Boolean(selected)} onOpenChange={open => { if (!open) setSelected(null); }}>
       <DialogContent className="product-document-dialog"><DialogHeader><DialogTitle>{selected?.canonical_name || selected?.title || selected?.filename || "产品资料"}</DialogTitle><DialogDescription>当前产品的资料 · 关闭后返回原列表</DialogDescription></DialogHeader>
-        {selected && <ProductDocumentDetail key={selected.id} document={selected} canDownload={canDownload} canReview={canWrite && (selected.sensitivity !== "investor_sensitive" || canManageInvestors)} revision={revision} onReview={document => { setSelected(null); onReview(document); }} />}
+        {selected && <DocumentDetail key={selected.id} document={selected} canDownload={canDownload} canReview={canWrite && (selected.sensitivity !== "investor_sensitive" || canManageInvestors)} revision={revision} onReview={document => { setSelected(null); onReview(document); }} />}
       </DialogContent>
     </Dialog>
   </section>;

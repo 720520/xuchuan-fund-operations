@@ -1611,19 +1611,8 @@
 .nav-review-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
 .material-review-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; margin-block: 16px; }
 .material-review-layout > section { min-width: 0; overflow-wrap: anywhere; }
-.simple-archive td:first-child { min-width: 220px; }
-.archive-mobile-ownership { display: none; }
-.archive-filename-clamped { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; max-width: 340px; }
 .archive-scope summary { cursor: pointer; color: #97573f; white-space: nowrap; }
 .archive-scope ul { padding-left: 18px; margin: 8px 0; max-width: 300px; overflow-wrap: anywhere; }
-@media (max-width: 760px) {
-  .archive-mobile-ownership { display: block; font-size: 12px; line-height: 1.6; margin-top: 6px; color: #676b61; }
-  .simple-archive th:nth-child(2), .simple-archive td:nth-child(2),
-  .simple-archive th:nth-child(3), .simple-archive td:nth-child(3),
-  .simple-archive th:nth-child(5), .simple-archive td:nth-child(5),
-  .simple-archive th:nth-child(6), .simple-archive td:nth-child(6) { display: none; }
-  .simple-archive .row-actions { flex-wrap: wrap; }
-}
 .material-review-layout .live-form { margin-top: 16px; }
 .mail-followup-review { display: grid; gap: 16px; }
 .mail-followup-review > section > label { display: grid; gap: 6px; }
@@ -1661,11 +1650,6 @@
 .simple-upload-results li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--border); }
 .simple-upload-results strong { flex: 1 1 180px; overflow-wrap: anywhere; }
 .simple-upload-results span { font-size: 13px; }
-.simple-archive .list-tools { flex-wrap: wrap; }
-.simple-archive .list-tools input { flex: 1; min-width: 160px; }
-.simple-archive select { padding: 8px; border: 1px solid var(--border); border-radius: 6px; max-width: 100%; background: var(--card); }
-.archive-filename { display: block; max-width: 420px; overflow-wrap: anywhere; white-space: normal; }
-
 .business-investors > summary { padding: 16px 22px; }
 
 .opening-file-picker { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; margin-bottom: 16px; }
