@@ -6,7 +6,6 @@ import { BusinessInvestors } from "./components/business-investors";
 import { EvidencePreview } from "./components/evidence-preview";
 import { NavCandidateCard } from "./components/nav-candidate-card";
 import { candidateDocument } from "./nav-evidence";
-import { DocumentPreview } from "./components/document-preview";
 import { type ReceiptPolicy } from "./receipt-settings";
 import { availableSections, sectionForView } from "./navigation";
 import { OperationCalendar } from "./operation-calendar";
@@ -31,7 +30,6 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
-  Download,
   FileText,
   FolderOpen,
   Layers3,
@@ -146,7 +144,6 @@ type Modal =
   | { kind: "nav-export"; productId?: string }
   | { kind: "upload"; productId?: string; investorId?: string }
   | { kind: "business-matter"; matter?: BusinessMatter; businessType?: BusinessMatter["business_type"]; productId?: string; investorId?: string; documentId?: string }
-  | { kind: "document-preview"; document: Doc }
   | { kind: "material-review"; document: Doc }
   | { kind: "mail-followup"; mailItemId: string }
   | { kind: "investor"; investor?: Investor }
@@ -306,7 +303,7 @@ function Workspace({
     || ["task", "mail-followup", "material-review", "share-event", "position-snapshot"].includes(dialog);
   const needsInvestors = ["business", "upload"].includes(view)
     || ["business-matter", "mail-followup", "material-review", "share-event", "position-snapshot"].includes(dialog);
-  const withHistory = view === "library" || (showHiddenProducts && ["products", "product-detail", "nav"].includes(view));
+  const withHistory = ["library", "upload"].includes(view) || (showHiddenProducts && ["products", "product-detail", "nav"].includes(view));
   const productsState = useResource<Product[]>(
     base && needsProducts && (perm?.read || perm?.admin)
       ? base + (perm?.read ? (withHistory ? "/products?include_hidden=true" : "/products") : "/product-settings")
@@ -517,6 +514,7 @@ function Workspace({
               title={sidebarCollapsed ? n.label : undefined}
               onClick={() => {
                 if (n.id === "archive") {
+                  setMaterialInvestor("");
                   setMaterialProduct("");
                 }
                 go(n.views[0].id);
@@ -798,7 +796,7 @@ function Workspace({
                 investorId={materialInvestor} onInvestor={setMaterialInvestor}
                 canWrite={Boolean(perm?.write)} canManageInvestors={Boolean(perm?.investor_write)} canDownload={Boolean(perm?.download)}
                 onUpload={productId => setModal({ kind: "upload", productId })}
-                onPreview={document => setModal({ kind: "document-preview", document })}
+                canReadInvestors={Boolean(perm?.investor_read)} onNotice={setFeedback}
                 onReview={document => setModal({ kind: "material-review", document })}
               />}
               {view === "exceptions" && (
@@ -902,7 +900,7 @@ function Workspace({
           if (!open && !uploadBusy) setModal(null);
         }}
       >
-        <DialogContent showCloseButton={!uploadBusy} className={`live-dialog ${modal?.kind === "task" && ["parse", "validation", "conflict"].includes(modal.task.kind) ? "nav-review-dialog" : ""} ${["mail-detail", "mail-followup", "material-review"].includes(modal?.kind || "") ? "mail-detail-dialog" : ""} ${modal?.kind === "document-preview" ? "document-preview-dialog" : ""}`}>
+        <DialogContent showCloseButton={!uploadBusy} className={`live-dialog ${modal?.kind === "task" && ["parse", "validation", "conflict"].includes(modal.task.kind) ? "nav-review-dialog" : ""} ${["mail-detail", "mail-followup", "material-review"].includes(modal?.kind || "") ? "mail-detail-dialog" : ""}`}>
           <DialogHeader>
             <DialogTitle>
               {
@@ -917,7 +915,6 @@ function Workspace({
                       ? "上传到投资者"
                       : "上传资料",
                   "business-matter": modal?.kind === "business-matter" && modal.matter ? "编辑业务事项" : "新建业务事项",
-                  "document-preview": "查看归档原件",
                   "material-review": "资料归属与核验",
                   "mail-followup": "处理跟进事项",
                   investor: modal?.kind === "investor" && modal.investor ? "整理投资者" : "建立投资者",
@@ -949,8 +946,6 @@ function Workspace({
             <DialogDescription>
               {modal?.kind === "mail-detail"
                 ? "完整正文与附件 · HTML 隔离展示并提供纯文本备用"
-                : modal?.kind === "document-preview"
-                  ? "只读预览 · 查看行为留痕"
                 : `${manager?.name || "账号设置"} · 所有操作均会留痕`}
             </DialogDescription>
           </DialogHeader>
@@ -960,22 +955,6 @@ function Workspace({
           )}
           {modal?.kind === "material-review" && <MaterialReview document={modal.document} products={products} investors={investors} canDownload={Boolean(perm?.download)} done={done} />}
           {modal?.kind === "mail-followup" && <MailFollowup key={`${managerId}:${modal.mailItemId}`} managerId={managerId} mailItemId={modal.mailItemId} revision={revision} products={products} investors={investors} canWrite={Boolean(perm?.write)} canManageInvestors={Boolean(perm?.investor_write)} canDownload={Boolean(perm?.download)} onSaved={refresh} onOpenMail={() => openOriginalMail(modal.mailItemId)} />}
-          {modal?.kind === "document-preview" && (
-            <div className="document-preview">
-              <div className="document-preview-head">
-                <div>
-                  <strong>{modal.document.canonical_name || modal.document.title || modal.document.metadata_json.subject || modal.document.filename}</strong>
-                  <span>{modal.document.filename} · {(modal.document.size / 1024).toFixed(1)} KB</span>
-                </div>
-                {perm?.download && (
-                  <a className="icon-link" aria-label={`下载 ${modal.document.filename}`} href={`/api/documents/${modal.document.id}/download`}>
-                    <Download size={15} />
-                  </a>
-                )}
-              </div>
-              <DocumentPreview document={modal.document} title={`预览 ${modal.document.filename}`} />
-            </div>
-          )}
           {modal?.kind === "product" && (
             <ProductForm
               managerId={managerId}

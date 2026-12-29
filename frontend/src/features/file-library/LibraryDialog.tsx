@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Download } from "lucide-react";
-import { post, timestamp, useResource, type DocPage, type Product } from "../../api";
+import { post, timestamp, useResource, type Doc, type DocPage, type Product } from "../../api";
 import { useDebouncedValue } from "../../query-resource";
 import { DocumentPreview } from "../../components/document-preview";
 import { ErrorNote } from "../../components/workspace-primitives";
@@ -8,6 +8,7 @@ import { Button } from "../../components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogDescription, DialogHeader } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { moveTargets, type Entry } from "./tree";
+import "./library.css";
 
 export type Action = { kind: "folders" | "link" } | {
   kind: "rename" | "move" | "remove" | "preview";
@@ -15,18 +16,18 @@ export type Action = { kind: "folders" | "link" } | {
 };
 
 type Props = {
-  action: Action;
+  action: Action | { kind: "add"; document: Doc };
   base: string;
   revision: number;
   products: Product[];
   productId: string;
-  parentId: string | null;
-  entries: Entry[];
+  parentId?: string | null;
+  entries?: Entry[];
   onClose: () => void;
   onSaved: (message: string) => void;
 };
 
-const labels = { folders: "新建文件夹", link: "从档案添加", rename: "重命名", move: "移动到", remove: "确认移出" };
+const labels = { add: "添加至资料夹", folders: "新建文件夹", link: "从档案添加", rename: "重命名", move: "移动到", remove: "确认移出" };
 
 function ArchivePicker({ path, revision, existing, selected, onSelect }: {
   path: string; revision: number; existing: Set<string | null>; selected: string[]; onSelect: (ids: string[]) => void;
@@ -64,7 +65,7 @@ function ArchivePicker({ path, revision, existing, selected, onSelect }: {
   </>;
 }
 
-export function LibraryDialog({ action, base, products, productId, parentId, entries, revision, onClose, onSaved }: Props) {
+export function LibraryDialog({ action, base, products, productId, parentId = null, entries = [], revision, onClose, onSaved }: Props) {
   const { kind } = action;
   const item = "item" in action ? action.item : null;
   const [name, setName] = useState(item?.name || "");
@@ -73,7 +74,8 @@ export function LibraryDialog({ action, base, products, productId, parentId, ent
   const [chosen, setChosen] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const target = useResource<Entry[]>(kind === "move" && targetProduct !== productId
+  const loadTarget = kind === "add" || (kind === "move" && targetProduct !== productId);
+  const target = useResource<Entry[]>(loadTarget
     ? base + "/library" + (targetProduct ? "?product_id=" + targetProduct : "") : null, revision);
 
   if (kind === "preview") {
@@ -90,9 +92,13 @@ export function LibraryDialog({ action, base, products, productId, parentId, ent
       </DialogContent>
     </Dialog>;
   }
+  const destination = loadTarget ? target.data || [] : entries;
+  const folders = kind === "move" || kind === "add" ? moveTargets(destination, item || undefined) : [];
+  const alreadyAdded = kind === "add" && destination.some(entry =>
+    entry.parent_id === (targetFolder || null) && entry.document_id === action.document.id);
   const nonempty = kind === "remove" && entries.some(entry => entry.parent_id === action.item.id);
-  const submitDisabled = busy || nonempty || (kind === "move" && (target.loading || !!target.error ||
-    (targetProduct === productId && targetFolder === (item?.parent_id || "")))) ||
+  const submitDisabled = busy || nonempty || alreadyAdded || (loadTarget && (!target.data || target.loading || !!target.error)) ||
+    (kind === "move" && targetProduct === productId && targetFolder === (item?.parent_id || "")) ||
     (kind === "link" && !chosen.length) || (["folders", "rename"].includes(kind) && !name.trim());
 
   async function save() {
@@ -102,8 +108,17 @@ export function LibraryDialog({ action, base, products, productId, parentId, ent
     const endpoint = base + "/library";
     const location = { product_id: productId || null, parent_id: parentId };
     try {
-      if (kind === "link") {
-        const { added } = await post<{ added: number }>(endpoint + "/link", { ...location, document_ids: chosen });
+      if (kind === "link" || kind === "add") {
+        const payload = kind === "add"
+          ? { product_id: targetProduct || null, parent_id: targetFolder || null, document_ids: [action.document.id] }
+          : { ...location, document_ids: chosen };
+        const { added } = await post<{ added: number }>(endpoint + "/link", payload);
+        if (kind === "add") {
+          const title = products.find(p => p.id === targetProduct)?.name || "公司资料";
+          const folder = folders.find(entry => entry.id === targetFolder);
+          onSaved(added ? `已添加至「${title}${folder ? " / " + folder.name : ""}」` : "文件已在这里");
+          return;
+        }
         onSaved(added ? `已添加 ${added} 个文件` : "文件已在这里");
       } else if (kind === "folders") {
         await post(endpoint + "/folders", { ...location, name });
@@ -124,6 +139,7 @@ export function LibraryDialog({ action, base, products, productId, parentId, ent
     <DialogContent className={"library-dialog " + (kind === "link" ? "library-picker" : "")} showCloseButton={!busy}>
       <DialogHeader>
         <DialogTitle>{labels[kind]}</DialogTitle>
+        {kind === "add" && <DialogDescription>{action.document.filename}</DialogDescription>}
         {item && <DialogDescription>{nonempty ? "文件夹内还有内容，请先移出其中的文件和子文件夹。" : kind === "remove"
           ? (item.document_id ? `移出「${item.name}」后，原件仍保留在文件档案中。` : `移出空文件夹「${item.name}」？`)
           : kind === "rename" && item.document_id ? "仅修改显示名称，下载时保留原文件名。"
@@ -134,21 +150,22 @@ export function LibraryDialog({ action, base, products, productId, parentId, ent
           existing={new Set(entries.filter(entry => entry.parent_id === parentId).map(entry => entry.document_id))} />}
         {(kind === "folders" || kind === "rename") && <Input aria-label="名称" placeholder="输入名称" required maxLength={255}
           value={name} onFocus={event => event.target.select()} onChange={event => setName(event.target.value)} />}
-        {kind === "move" && <><select aria-label="移动到公司或产品" value={targetProduct}
-          onChange={event => { setTargetProduct(event.target.value); setTargetFolder(""); }}>
+        {(kind === "move" || kind === "add") && <><select aria-label={kind === "move" ? "移动到公司或产品" : "选择公司或产品"}
+          value={targetProduct} disabled={busy}
+          onChange={event => { setTargetProduct(event.target.value); setTargetFolder(""); setError(""); }}>
           <option value="">公司资料</option>
           {products.map(p => <option key={p.id} value={p.id}>{p.name} · {p.code}</option>)}
         </select>
-        <select aria-label="目标文件夹" value={targetFolder} onChange={event => setTargetFolder(event.target.value)} disabled={target.loading}>
+        <select aria-label="目标文件夹" value={targetFolder} onChange={event => { setTargetFolder(event.target.value); setError(""); }} disabled={busy || target.loading || !!target.error}>
           <option value="">{target.loading ? "正在读取…" : "根目录"}</option>
-          {moveTargets(targetProduct === productId ? entries : target.data || [], action.item)
-            .map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
+          {folders.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
         </select></>}
+        {alreadyAdded && <p role="status">这份文件已在目标文件夹中。</p>}
         <ErrorNote error={error || target.error} />
         <div className="library-confirm">
           <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
           <Button type="submit" variant={kind === "remove" ? "destructive" : "default"} disabled={submitDisabled}>
-            {kind === "link" ? `添加所选文件（${chosen.length}）` : kind === "move" ? "移动" : kind === "remove" ? "确认移出" : "保存"}
+            {kind === "add" ? "添加" : kind === "link" ? `添加所选文件（${chosen.length}）` : kind === "move" ? "移动" : kind === "remove" ? "确认移出" : "保存"}
           </Button>
         </div>
       </form>
