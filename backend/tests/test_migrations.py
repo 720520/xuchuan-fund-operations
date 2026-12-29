@@ -359,6 +359,29 @@ def test_simple_workflow_migration_preserves_business_history(tmp_path, monkeypa
     engine.dispose()
 
 
+def test_publication_start_upgrade_preserves_legacy_job(tmp_path, monkeypatch):
+    url = f"sqlite:///{tmp_path}/migration.db"
+    monkeypatch.setenv("DATABASE_URL", url)
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    command.upgrade(config, "0038")
+    engine = create_engine(url)
+    with engine.begin() as c:
+        # Revision 0035 imports the current ORM. Recreate a pre-change install.
+        c.execute(text("ALTER TABLE publication_jobs DROP COLUMN start_date"))
+        c.execute(text("""INSERT INTO publication_jobs
+            (id, manager_id, plan_revision, report_date, period, layout, shares, title, batch_id,
+             identity, state, message, attempts, next_at, created_by, created_at)
+            VALUES ('j', 'm', 1, '2026-12-04', 'weekly', 'classic', '["s"]', '原周报', 'b',
+                    'original', 'queued', '', 0, '2026-12-04', 'u', '2026-12-04')"""))
+    command.upgrade(config, "head")
+    command.check(config)
+    with engine.connect() as c:
+        assert c.execute(text(
+            "SELECT id, identity, report_date, start_date, state FROM publication_jobs"
+        )).one() == ("j", "original", "2026-12-04", None, "queued")
+    engine.dispose()
+
+
 def test_info_order_upgrade_keeps_existing_entries(tmp_path, monkeypatch):
     url = f"sqlite:///{tmp_path}/migration.db"
     monkeypatch.setenv("DATABASE_URL", url)
@@ -412,7 +435,7 @@ def test_postgresql_0021_to_position_jobs_preserves_existing_facts(monkeypatch):
         command.upgrade(config, "head")
         command.check(config)
         with engine.connect() as c:
-            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "0038"
+            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "0039"
             assert c.scalar(text("SELECT count(*) FROM library_info")) == 0
             assert c.scalar(text("SELECT count(*) FROM position_import_jobs")) == 0
             for table, records in before.items():

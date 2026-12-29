@@ -99,11 +99,31 @@ export type Plan = {
   font: "sans" | "serif";
 };
 export type Series = { date: string; fund: string; index: string; excess: string }[];
+export type DataRow = {
+  product_id: string;
+  share_id: string;
+  name: string;
+  share: string;
+  nav_date: string | null;
+  actual_start: string | null;
+  metrics: Record<string, DisplayValue>;
+  issues: string[];
+};
+export type DataDetail = DataRow & {
+  method: { basis?: string; frequency?: string; risk_free?: string; observations?: number };
+  levels: [string, string] | null;
+  benchmark_name: string;
+  benchmark: DisplayValue | null;
+  excess: DisplayValue | null;
+  chart_points: PreviewSnapshot["chart_points"];
+  comparison: Series;
+};
 export type EditionItem = Pick<
   PreviewSnapshot,
   "product" | "report_date" | "nav_date" | "metrics" | "benchmark" | "monthly" | "chart_points"
 > & {
   share_id: string;
+  actual_start?: string | null;
   profile: Profile;
   method?: { start: string; basis: string; frequency: string; risk_free: string; policy: string };
   comparison: Series;
@@ -117,6 +137,7 @@ export type Edition = Pick<Plan, "brand" | "logo" | "primary" | "accent" | "intr
   items: EditionItem[];
   period: Period;
   period_label: string;
+  start_date?: string;
   waits: string[];
   issues: string[];
   sample?: boolean;
@@ -134,6 +155,7 @@ export type Job = {
   title: string;
   layout: Layout;
   report_date: string;
+  start_date?: string | null;
   period: Period;
   state: string;
   message: string;

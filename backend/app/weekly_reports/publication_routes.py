@@ -27,7 +27,7 @@ from .models import (
     ReportSchedule,
 )
 from .policy import Plan, check_plan, current_plan, parse_series
-from .publication import contents, enqueue, fresh, next_time
+from .publication import contents, data_row, enqueue, fresh, next_time
 from .schemas import ReportModel
 
 
@@ -39,6 +39,7 @@ class SavePlan(ReportModel):
 class Request(ReportModel):
     revision: int = Field(ge=1)
     report_date: date
+    start_date: date | None = None
     shares: list[str] = Field(min_length=1, max_length=50)
     mode: Literal["batch", "singles", "classic", "focus", "summary", "management"]
     period: Literal["weekly", "monthly", "quarterly", "annual"] = "weekly"
@@ -56,6 +57,11 @@ Kind = Literal["png", "jpg", "pdf"]
 class Bundle(ReportModel):
     ids: list[str] = Field(min_length=1, max_length=52)
     kind: Kind
+
+
+def check_interval(start_date, report_date):
+    if start_date and start_date > report_date:
+        raise HTTPException(422, "开始日期不能晚于截止日期")
 
 
 def register_publications(app, db, user, settings, product_query):
@@ -81,6 +87,7 @@ def register_publications(app, db, user, settings, product_query):
             require(session, actor, job.manager_id, "admin")
 
     def check_mode(session, actor, manager_id, plan, data):
+        check_interval(data.start_date, data.report_date)
         if data.mode == "management" or (data.mode == "batch" and plan.oversight):
             require(session, actor, manager_id, "admin")
         if not set(data.shares) <= visible(session, actor, manager_id):
@@ -94,6 +101,7 @@ def register_publications(app, db, user, settings, product_query):
                 "title",
                 "period",
                 "layout",
+                "start_date",
                 "report_date",
                 "batch_id",
                 "state",
@@ -220,6 +228,38 @@ def register_publications(app, db, user, settings, product_query):
         )
         return {"id": row.id, "count": len(series), "start": min(series), "end": max(series)}
 
+    @app.get("/api/managers/{manager_id}/publication-data")
+    def overview(
+        manager_id: str,
+        report_date: date,
+        start_date: date | None = None,
+        share_id: str | None = None,
+        actor=actor_dep,
+        session=session_dep,
+    ):
+        check_interval(start_date, report_date)
+        query = (
+            product_query(session, actor, manager_id)
+            .join(ShareClass, ShareClass.product_id == Product.id)
+            .where(Product.lifecycle_status != "archived", ShareClass.manager_id == manager_id)
+            .add_columns(ShareClass)
+            .order_by(Product.name, ShareClass.name, ShareClass.id)
+        )
+        if share_id is not None:
+            query = query.where(ShareClass.id == share_id)
+        pairs = session.execute(query).all()
+        if share_id is not None and not pairs:
+            raise HTTPException(404, "未找到可查看的份额")
+        plan = current_plan(session, manager_id)
+        order = {p.share_id: i for i, p in enumerate(plan.profiles)}
+        pairs.sort(key=lambda pair: order.get(pair[1].id, len(order)))
+        return {
+            "items": [
+                data_row(session, product, share, plan, report_date, start_date, detail=share_id is not None)
+                for product, share in pairs
+            ]
+        }
+
     @app.post("/api/managers/{manager_id}/publication-preview")
     def preview(manager_id: str, data: Request, actor=actor_dep, session=session_dep):
         require(session, actor, manager_id, "write")
@@ -227,7 +267,16 @@ def register_publications(app, db, user, settings, product_query):
         check_mode(session, actor, manager_id, plan, data)
         if data.mode in ("batch", "singles"):
             raise HTTPException(422, "请选择单个模板预览")
-        return contents(session, manager_id, plan, data.shares, data.mode, data.period, data.report_date)
+        return contents(
+            session,
+            manager_id,
+            plan,
+            data.shares,
+            data.mode,
+            data.period,
+            data.report_date,
+            start_date=data.start_date,
+        )
 
     @app.post("/api/managers/{manager_id}/publications", status_code=202)
     def generate(manager_id: str, data: Request, actor=actor_dep, session=session_dep):
@@ -248,6 +297,7 @@ def register_publications(app, db, user, settings, product_query):
                     data.shares,
                     str(data.request_id),
                     datetime.now(UTC),
+                    start_date=data.start_date,
                 )
         except IntegrityError:
             raise HTTPException(409, "该任务正在提交，请刷新任务列表") from None
@@ -352,7 +402,8 @@ def register_publications(app, db, user, settings, product_query):
 
     def filename(job, kind):
         title = re.sub(r"[^a-zA-Z0-9一-鿿_-]+", "-", job.title)[:48].strip("-")
-        return f"{job.report_date}-{title}-{job.id[:8]}-内部核对.{kind}"
+        prefix = f"{job.start_date}至" if job.start_date else ""
+        return f"{prefix}{job.report_date}-{title}-{job.id[:8]}-内部核对.{kind}"
 
     @app.get("/api/publications/{job_id}/files/{kind}")
     def download(job_id: str, kind: Kind, actor=actor_dep, session=session_dep):
@@ -382,6 +433,7 @@ def register_publications(app, db, user, settings, product_query):
                         "filename": name,
                         "job_id": job.id,
                         "report_date": job.report_date,
+                        "start_date": job.start_date,
                         "batch": job.batch_id,
                         "layout": job.layout,
                         "period": job.period,

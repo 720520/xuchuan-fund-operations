@@ -2,7 +2,10 @@ import type { CSSProperties, ReactNode } from "react";
 import type { Edition, EditionItem as Item } from "./publication-model";
 import "./publication.css";
 
-const cell = (p: Item, k: string) => p.metrics[k]?.display || "—";
+const cell = (p: Item, k: string) =>
+  p.actual_start !== undefined && p.metrics[k]?.raw == null ? "—" : p.metrics[k]?.display || "—";
+const actualRange = (p: Item) => p.actual_start && p.nav_date
+  ? fmt(p.actual_start) + " 至 " + fmt(p.nav_date) : "区间内暂无有效净值";
 const label = (p: Item) => p.profile.alias;
 const share = (p: Item) => p.product.share_label;
 const fmt = (s: string) => s.replaceAll("-", "/");
@@ -129,10 +132,10 @@ function Information({ p }: { p: Item }) {
     ["产品名称", p.product.name],
     ["成立日期", p.product.inception_date],
     ["策略分类", p.profile.category],
-    ["年化收益率", cell(p, "annualized")],
-    ["夏普比率", cell(p, "sharpe")],
-    ["单位净值", cell(p, "unit_nav")],
-    ["累计净值", cell(p, "accumulated_nav")],
+    ["年化收益率", cell(p, "annualized"), "annualized"],
+    ["夏普比率", cell(p, "sharpe"), "sharpe"],
+    ["单位净值", cell(p, "unit_nav"), "unit_nav"],
+    ["累计净值", cell(p, "accumulated_nav"), "accumulated_nav"],
   ];
   return (
     <section>
@@ -147,8 +150,8 @@ function Information({ p }: { p: Item }) {
         </thead>
         <tbody>
           <tr>
-            {cells.map(([k, v]) => (
-              <td key={k}>{v}</td>
+            {cells.map(([k, v, metric]) => (
+              <td key={k} data-rp-share={metric ? p.share_id : undefined} data-rp-key={metric}>{v}</td>
             ))}
           </tr>
         </tbody>
@@ -158,7 +161,9 @@ function Information({ p }: { p: Item }) {
 }
 
 function Performance({ p, period }: { p: Item; period: Edition["period"] }) {
-  const periods = [
+  const periods = p.actual_start !== undefined
+    ? [["since", "区间收益"], ["drawdown_since", "区间最大回撤"]]
+    : [
     primaryPeriod[period],
     ...weekly.filter(([k]) => k !== "week" && k !== primaryPeriod[period][0]),
   ].map(([k, title]) => [
@@ -168,7 +173,7 @@ function Performance({ p, period }: { p: Item; period: Edition["period"] }) {
   return (
     <section>
       <Title>收益指标{p.method ? `（${p.method.frequency}）` : ""}</Title>
-      <table className="rp-performance">
+      <table className={p.actual_start !== undefined ? "rp-interval" : "rp-performance"}>
         <thead>
           <tr>
             <th>收益指标</th>
@@ -181,7 +186,7 @@ function Performance({ p, period }: { p: Item; period: Edition["period"] }) {
           <tr>
             <th>{label(p)}</th>
             {periods.map(([k]) => (
-              <td key={k}>{cell(p, k)}</td>
+              <td key={k} data-rp-share={p.share_id} data-rp-key={k}>{cell(p, k)}</td>
             ))}
           </tr>
           {p.benchmark_name && (
@@ -262,8 +267,8 @@ function Focus({ p, period }: { p: Item; period: Edition["period"] }) {
               <td>{p.product.inception_date}</td>
             </tr>
             <tr>
-              <th>报告日期</th>
-              <td>{fmt(p.report_date)}</td>
+              <th>{p.actual_start !== undefined ? "实际区间" : "报告日期"}</th>
+              <td>{p.actual_start !== undefined ? actualRange(p) : fmt(p.report_date)}</td>
             </tr>
             <tr>
               <th>{label(p)}</th>
@@ -271,14 +276,14 @@ function Focus({ p, period }: { p: Item; period: Edition["period"] }) {
             </tr>
             {[
               ["accumulated_nav", "累计净值"],
-              primaryPeriod[period],
+              p.actual_start !== undefined ? ["since", "区间收益"] : primaryPeriod[period],
               ["annualized", "年化收益率"],
               ["drawdown_since", "最大回撤"],
               ["sharpe", "夏普比率"],
             ].map(([key, name]) => (
               <tr key={key}>
                 <th>{name}</th>
-                <td>{cell(p, key)}</td>
+                <td data-rp-share={p.share_id} data-rp-key={key}>{cell(p, key)}</td>
               </tr>
             ))}
           </tbody>
@@ -309,7 +314,14 @@ function Summary({ edition: e }: { edition: Edition }) {
     ? ["资产净值", "总份额", "近一周", "近一月", "今年以来", "年化波动", "年内回撤", "卡玛"]
     : ["单位净值", "累计净值", "近一周", "近半年", "近一年", "累计收益", "年化收益", "最大回撤", "夏普"];
   const periodColumn = primaryPeriod[e.period];
-  if (!keys.includes(periodColumn[0])) {
+  if (e.start_date) {
+    keys.splice(2, keys.length, "since", "annualized", "drawdown_since", "sharpe");
+    names.splice(2, names.length, "区间收益", "年化收益", "最大回撤", "夏普");
+    if (internal) {
+      keys.push("volatility", "calmar");
+      names.push("年化波动", "卡玛");
+    }
+  } else if (!keys.includes(periodColumn[0])) {
     keys[2] = periodColumn[0];
     names[2] = periodColumn[1];
   }
@@ -320,7 +332,7 @@ function Summary({ edition: e }: { edition: Edition }) {
         <thead>
           <tr>
             <th>产品 / 份额</th>
-            <th>{internal ? "净值日" : "波动分组"}</th>
+            <th>{e.start_date ? "实际区间" : internal ? "净值日" : "波动分组"}</th>
             <th>策略分类</th>
             {names.map((n) => (
               <th key={n}>{n}</th>
@@ -333,10 +345,12 @@ function Summary({ edition: e }: { edition: Edition }) {
               <th>
                 {label(p)} · {share(p)}
               </th>
-              <td>{internal ? p.nav_date : p.profile.volatility || "—"}</td>
+              <td className={e.start_date ? "rp-actual" : ""}>
+                {e.start_date ? actualRange(p) : internal ? p.nav_date : p.profile.volatility || "—"}
+              </td>
               <td>{p.profile.category}</td>
               {keys.map((k) => (
-                <td key={k}>{cell(p, k)}</td>
+                <td key={k} data-rp-share={p.share_id} data-rp-key={k}>{cell(p, k)}</td>
               ))}
             </tr>
           ))}
@@ -349,7 +363,7 @@ function Summary({ edition: e }: { edition: Edition }) {
           <Title>统计区间与基准</Title>
           {e.items.map((p) => (
             <p key={p.share_id}>
-              {label(p)} · {share(p)}　{p.method?.start || "待核定"} 至 {p.nav_date || "待补"}　{p.method?.basis}　
+              {label(p)} · {share(p)}　{e.start_date ? actualRange(p) : (p.method?.start || "待核定") + " 至 " + (p.nav_date || "待补")}　{p.method?.basis}　
               {p.benchmark_name || "未绑定基准"}
             </p>
           ))}
@@ -400,11 +414,12 @@ export function PublicationDocument({ edition: e, day }: { edition: Edition; day
           {!multi && (
             <small>
               {focus ? p.product.name : e.brand}　·　{share(p)} 份额　/　{e.period_label}
+              {e.start_date && "　·　实际区间 " + actualRange(p)}
             </small>
           )}
         </div>
         <div className="rp-date">
-          报告日期　{fmt(day)}
+          {e.start_date ? fmt(e.start_date) + " 至 " + fmt(day) : "报告日期　" + fmt(day)}
           <small>{e.sample ? "演示样张 · 合成数据" : "内部核对 · 请勿外发"}</small>
         </div>
       </header>
@@ -425,7 +440,7 @@ export function PublicationDocument({ edition: e, day }: { edition: Edition; day
               <Title>业绩曲线</Title>
               <NavChart item={p} />
             </section>
-            {e.period !== "weekly" && (
+            {!e.start_date && e.period !== "weekly" && (
               <section>
                 <Title>月度收益 · 截至报告期末</Title>
                 <table className="rp-month">
@@ -467,7 +482,7 @@ export function PublicationDocument({ edition: e, day }: { edition: Edition; day
           净值截至 {cutoffs.join(" / ")}
           {!multi &&
             p.method &&
-            `　·　业绩起算 ${p.method.start}　·　${p.method.basis}　·　${p.method.frequency}　·　无风险年利率 ${p.method.risk_free}%`}
+            `　·　${e.start_date ? "区间起点" : "业绩起算"} ${p.method.start}　·　${p.method.basis}　·　${p.method.frequency}　·　无风险年利率 ${p.method.risk_free}%`}
         </div>
         <strong>声明　</strong>
         {!multi && p.profile.notice && p.profile.notice + "　"}

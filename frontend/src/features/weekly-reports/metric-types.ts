@@ -1,6 +1,7 @@
 export type MetricDefinition = { key: string; name: string; unit: string; decimals: number; kind: 'source' | 'manual' | 'calculated'; description: string };
 export type MetricDetails = {
   label?: string; review_status?: string; reason?: string | null; candidate_raw?: string | null; candidate_display?: string;
+  levels?: [string, string];
   definition?: MetricDefinition; fingerprint?: string; cell_revision?: number; can_review?: boolean;
   source?: { kind: string; report_date?: string; nav_date?: string | null; value_date?: string; note?: string; record_id?: string | null; document_id?: string | null; record_revision?: number; source_type?: string; anomaly_count?: number };
   review?: { decision: string; note: string; by: string; at: string; current: boolean } | null;

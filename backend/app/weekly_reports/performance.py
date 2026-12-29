@@ -178,14 +178,39 @@ def comparison(session, product, profile, series):
     return name, [(d, sum(b[1][i] for b in benchmarks)) for i, (d, _) in enumerate(series)]
 
 
-def calculate(session, product, share_id, report_date, rows, plan=None):
+def performance_start(product, profile):
+    return (profile and profile.start) or (
+        date.fromisoformat(product.established_on) if product.established_on else None
+    )
+
+
+def interval_start(product, profile, rows, requested):
+    """Rows are ordered and already bounded by the cutoff. Never backfill the start."""
+    origin = performance_start(product, profile)
+    floor = max(requested, origin or requested).isoformat()
+    return next(
+        (
+            r.valuation_date
+            for r, _, reversal in rows
+            if r.valuation_date >= floor and not reversal and not r.validation and r.unit_nav > 0
+        ),
+        None,
+    )
+
+
+def calculate(session, product, share_id, report_date, rows, plan=None, *, start_date=None):
     plan = plan or current_plan(session, product.manager_id)
     profile = next((p for p in plan.profiles if p.share_id == share_id and p.product_id == product.id), None)
     if not profile or profile.basis == "pending":
         return {}
     weekly = profile.weekly_method
     _, label, tolerance = FREQUENCY["weekly" if weekly else plan.frequency]
-    origin = profile.start or (date.fromisoformat(product.established_on) if product.established_on else None)
+    origin = performance_start(product, profile)
+    if start_date:
+        actual = interval_start(product, profile, rows, start_date)
+        if not actual or actual > report_date:
+            return {"issue": "自选区间内没有可用净值"}
+        origin = date.fromisoformat(actual)
     eligible = [
         (date.fromisoformat(r.valuation_date), r, v, rev)
         for r, v, rev in rows
@@ -202,6 +227,10 @@ def calculate(session, product, share_id, report_date, rows, plan=None):
         return {"issue": "净值日期距离报告日过远"}
     dividends = {d: x for d, x in profile.dividends.items() if d <= end and (not origin or d >= origin)}
     splits = {d: x for d, x in profile.splits.items() if d <= end and (not origin or d >= origin)}
+    if start_date:
+        # The base is already ex-dividend / post-split. Only later events accrue.
+        dividends.pop(start, None)
+        splits.pop(start, None)
     events = dividends.keys() | splits.keys()
     if not events <= {d for d, *_ in eligible} or start in events:
         return {"issue": "分红或拆分日缺少当日或前序单位净值"}
@@ -272,6 +301,8 @@ def calculate(session, product, share_id, report_date, rows, plan=None):
             "dividends": {str(d): str(x) for d, x in dividends.items()},
             "series": sha256(repr([(r.id, v) for _, r, v, _ in eligible]).encode()).hexdigest(),
         }
+        # Reviews track the actual observations. The requested date is kept on
+        # the job and publication, so equal inputs retain any prior rejection.
         if weekly:
             source.update(
                 policy="weekly/1",
@@ -283,6 +314,11 @@ def calculate(session, product, share_id, report_date, rows, plan=None):
             )
         return {
             "raw": raw,
+            # Only a different effective interval needs its own review history.
+            "review_start": start.isoformat()
+            if start_date and start != performance_start(product, profile)
+            else None,
+            "levels": [str(series[0][1]), str(series[-1][1])],
             "evidence": evidence,
             "source": source,
             "benchmark_name": name,

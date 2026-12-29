@@ -284,6 +284,12 @@
 .rp-summary th:nth-child(3) {
   width: 10%;
 }
+.rp-sheet .rp-summary:has(.rp-actual) thead th:nth-child(2) {
+  width: 19%;
+}
+.rp-sheet .rp-summary .rp-actual {
+  font-size: 15px;
+}
 .rp-highlight > div {
   display: grid;
   grid-template-columns: minmax(0, 2.3fr) minmax(0, 1fr);
@@ -359,4 +365,12 @@
 }
 .rp-oversight thead th:is(:nth-child(4), :nth-child(5)) {
   width: 12%;
+}
+.rp-sheet td[data-rp-key][role="button"] {
+  cursor: pointer;
+}
+.rp-sheet td[data-rp-key][role="button"]:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  background: #fff3dc;
+  outline: 3px solid #d7842b;
+  outline-offset: -3px;
 }

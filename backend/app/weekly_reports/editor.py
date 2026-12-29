@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from .schemas import ReportModel
 from .canvas import CanvasLayout
-from .performance import calculate
+from .performance import calculate, interval_start
 from .metrics import metric_values, validate_bindings
 from ..models import EffectiveNav, NavRecord, ShareClass, Manager
 
@@ -103,17 +103,29 @@ def initial_content(product, manager, template, *, session=None, share_id=None):
         terms=[EditableTerm(left_label="管理机构", left_value=manager.name, right_label="托管机构", right_value=product.custodian_name or "待补充")])
 
 
-def build_snapshot(session, product, share_id, report_date, content, *, plan=None):
+def build_snapshot(session, product, share_id, report_date, content, *, plan=None, start_date=None, overview=False):
+    if start_date and plan is None:
+        from .policy import current_plan
+        plan = current_plan(session, product.manager_id)
     share, rows, fingerprint = observations(session, product, share_id, report_date)
     valid = [(r, rev) for r, rev, reversal in rows if not reversal and not r.validation and Decimal(r.unit_nav) > 0]
     last = valid[-1][0] if valid else None
-    result = calculate(session, product, share_id, report_date, rows, plan)
+    result = calculate(session, product, share_id, report_date, rows, plan, start_date=start_date)
+    # The latest NAV and its review refer to the cutoff, independently of the
+    # performance window. A short interval must never change those values.
+    actual = result.get("source", {}).get("start")
+    if start_date and not actual:
+        profile = next((p for p in plan.profiles if p.share_id == share_id), None)
+        actual = interval_start(product, profile, rows, start_date)
+    chart_rows = rows
+    if start_date or (overview and actual):
+        chart_rows = [row for row in rows if actual and row[0].valuation_date >= actual]
     warnings = result.get("problems", [result.get("issue", "未设置收益口径，收益指标待核定。")])
     if not last:
         warnings.append("所选份额在截止日前没有可用净值。")
     elif last.valuation_date != report_date:
         warnings.append(f"报告日期{report_date}；最近可用净值为{last.valuation_date}，未将旧值标为当日净值。")
-    if len(valid) != len(rows):
+    if any(rev or r.validation or r.unit_nav <= 0 for r, _, rev in chart_rows):
         warnings.append("存在撤销或校验异常净值；曲线保留断点，须在净值页核对。")
     if not product.established_on:
         warnings.append("产品成立日期未补齐。")
@@ -122,10 +134,12 @@ def build_snapshot(session, product, share_id, report_date, content, *, plan=Non
     for key, metric in metrics.items():
         if key.startswith('custom_') and metric['review_status'] != 'verified':
             warnings.append(f"{metric['label']}：{metric['reason']}")
-    points = [{"date": r.valuation_date, "value": (str(r.accumulated_nav) if not rev and not r.validation and r.unit_nav > 0 and r.accumulated_nav and r.accumulated_nav > 0 else None)} for r, _, rev in rows]
+    points = [{"date": r.valuation_date, "value": (str(r.accumulated_nav) if not rev and not r.validation and r.unit_nav > 0 and r.accumulated_nav and r.accumulated_nav > 0 else None)} for r, _, rev in chart_rows]
     if not any(p["value"] for p in points):
         warnings.append("累计净值来源不足，暂不绘制曲线。")
     return {
+        **({"actual_start": actual} if start_date or overview else {}),
+        **({"levels": result.get("levels")} if overview else {}),
         "schema_version": "weekly-draft/1", "data_status": "unverified_draft", "template_version": "1.1",
         "template": content.template, "brand_name": session.get(Manager, product.manager_id).name,
         "product": {"name": product.name, "short_name": product.name, "code": product.code, "share_label": share.name,
